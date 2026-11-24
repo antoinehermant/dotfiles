@@ -60,6 +60,28 @@
 
 (setq vterm-max-scrollback 10000)
 (setq vterm-kill-buffer-on-exit t)
+
+;; `exit' kills the buffer for good, also when shown in other workspaces
+;; (`anthe/kill-buffer-for-good'): vterm's own vterms, and multi-vterm's,
+;; whose sentinel replaces vterm's
+(defun anthe/vterm-kill-for-good-a (fn &rest args)
+  "Run FN with ARGS, a buffer killed in it killed for good."
+  (let ((kill-buffer-query-functions
+         (remq 'persp-kill-buffer-query-function kill-buffer-query-functions)))
+    (apply fn args)))
+
+(advice-add 'vterm--sentinel :around #'anthe/vterm-kill-for-good-a)
+
+(defun anthe/multi-vterm-sentinel (process event)
+  "Kill PROCESS's buffer for good when the shell has exited."
+  (when (string-match-p "\\(finished\\|exited\\)" event)
+    (anthe/kill-buffer-for-good (process-buffer process))))
+
+(advice-add 'multi-vterm-handle-close :override
+            (lambda ()
+              (when-let ((process (get-buffer-process (current-buffer))))
+                (set-process-sentinel process #'anthe/multi-vterm-sentinel)))
+            '((name . anthe/multi-vterm-handle-close)))
 (setq vterm-toggle-reset-window-configration-after-exit "Do nothing")
 (setq vterm-visual-flash-delay 0.1)
 

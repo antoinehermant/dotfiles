@@ -60,6 +60,14 @@
 
 (add-hook 'after-change-major-mode-hook #'anthe/popper-attach-h)
 
+(defun anthe/kill-buffer-for-good (buffer)
+  "Kill BUFFER, also when other workspaces have it: persp-mode would only
+take it out of the current one, a dead terminal left in the others."
+  (when (buffer-live-p buffer)
+    (let ((kill-buffer-query-functions
+           (remq 'persp-kill-buffer-query-function kill-buffer-query-functions)))
+      (kill-buffer buffer))))
+
 (defun anthe/popper-buffers ()
   "The popups of the current workspace, and those of none (*Messages*), in
 a fixed order: by name, numbers as numbers (vterm<2> before vterm<10>)."

@@ -130,7 +130,7 @@ with a signal and reuses the buffer."
     (let ((buffer (process-buffer process)))
       (dolist (window (get-buffer-window-list buffer nil t))
         (quit-window nil window))
-      (kill-buffer buffer))))
+      (anthe/kill-buffer-for-good buffer))))
 
 (defun anthe/python-shell-kill-on-exit ()
   "Kill the Python shell buffer when its process exits, like vterm."
