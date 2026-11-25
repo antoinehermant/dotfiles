@@ -129,7 +129,7 @@ after a space (vterminal<2>: vterm 2)."
         (when (and (bound-and-true-p persp-mode) (not (persp-contain-buffer-p buffer)))
           (persp-add-buffer buffer (get-current-persp) nil))
         (with-current-buffer buffer
-          (unless tab-line-mode
+          (unless (bound-and-true-p tab-line-mode)
             (setq-local tab-line-tabs-function #'anthe/popper-buffers
                         tab-line-tab-name-function #'anthe/popper-tab-name
                         tab-line-close-button-show nil
@@ -137,6 +137,7 @@ after a space (vterminal<2>: vterm 2)."
                         tab-line-switch-cycling t)
             (tab-line-mode 1)))))))
 
+(require 'tab-line)
 (advice-add 'popper--update-popups :after #'anthe/popper-tabs-h)
 
 ;; Raised to a window of its own, no more tabs

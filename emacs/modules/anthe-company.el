@@ -14,7 +14,9 @@
 ;;  - in org: org-roam's titles (a title chosen becomes a link) with the
 ;;    words of the buffer, from 4 letters, together; org's own too (links in
 ;;    [[, tags, #+ keywords);
-;;  - in text: the words of the buffer.
+;;  - in text and agent-shell: the words of the buffer and of the other
+;;    prose buffers open (org, text, agent-shell), from three letters, the
+;;    most used and nearest first, 6 shown at most.
 ;;  The titles match where one of their words starts as typed ("git": "Git",
 ;;  "GitHub", "PISM git"; not "digital"), not anywhere as in the minibuffer
 ;;  (orderless), which offered long lists.  Dropped: the
@@ -60,6 +62,32 @@
 
 ;; Org: org's and org-roam's completion with the buffer's words, together
 (set-company-backend! 'org-mode '(company-capf company-dabbrev))
+
+(after! agent-shell
+  (set-company-backend! 'agent-shell-mode '(company-capf company-dabbrev)))
+
+;; Prose (org, text, agent-shell): the words of the prose buffers open,
+;; from three letters, the most used and nearest first, 6 at most
+(setq company-dabbrev-other-buffers 'all
+      company-dabbrev-ignore-buffers #'anthe/company-not-prose-p)
+
+(defun anthe/company-prose-p ()
+  "Whether the current buffer is written in words, not code."
+  (derived-mode-p 'text-mode 'agent-shell-mode))
+
+(defun anthe/company-not-prose-p (buffer)
+  "Whether BUFFER's words are not offered in prose: hidden or code."
+  (or (string-match-p "\\`[ *]" (buffer-name buffer))
+      (not (with-current-buffer buffer (anthe/company-prose-p)))))
+
+(defun anthe/company-prose-h ()
+  "A short list of words in prose."
+  (when (anthe/company-prose-p)
+    (setq-local company-minimum-prefix-length 3
+                company-tooltip-limit 6
+                company-transformers '(company-sort-by-occurrence))))
+
+(add-hook 'company-mode-hook #'anthe/company-prose-h)
 
 (defun anthe/company-word-start (component)
   "An orderless matching style: COMPONENT at the start of a word."
