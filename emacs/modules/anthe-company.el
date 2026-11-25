@@ -22,7 +22,8 @@
 ;;  (orderless), which offered long lists.  Dropped: the
 ;;  dictionary's words (ispell), and jedi outside Python.
 ;;
-;;  The popup takes the bar's colours, its corners rounded (anthe-windows.el).
+;;  The popup takes the bar's colours, its corners rounded (anthe-windows.el),
+;;  see-through as the frames (SPC t t), a little less.
 ;;
 ;;; Code:
 
@@ -181,14 +182,33 @@ as it, else not at all, the next completion answering."
 (add-hook 'doom-load-theme-hook #'anthe/company-colours)
 (with-eval-after-load 'company (anthe/company-colours))
 
+(defvar anthe/company-transparency-offset 5
+  "How much less see-through the popup is than the frames, in percent.")
+
+(defun anthe/company-transparency (&rest _)
+  "The popup see-through as the frames (anthe-transparency.el, SPC t t), a
+little less, to read it well; opaque without."
+  (let ((alpha (- 100 (max 0 (- (or (bound-and-true-p anthe/transparency) 0)
+                                anthe/company-transparency-offset)))))
+    (when (boundp 'company-box-frame-parameters)
+      (setf (alist-get 'alpha-background company-box-frame-parameters) alpha))
+    (when (boundp 'company-box-doc-frame-parameters)
+      (setf (alist-get 'alpha-background company-box-doc-frame-parameters) alpha))
+    ;; Those made already, the popup's and its documentation's
+    (dolist (frame (frame-list))
+      (when (string-prefix-p " *company-box"
+                             (buffer-name (window-buffer (frame-root-window frame))))
+        (set-frame-parameter frame 'alpha-background alpha)))))
+
+(advice-add 'anthe/transparency-set :after #'anthe/company-transparency)
+
 (after! company-box
   (anthe/company-colours)
   ;; No border: the corners are rounded instead
   (setf (alist-get 'internal-border-width company-box-frame-parameters) 0)
-  ;; Opaque, as the text in it: not see-through as the frames
-  (setf (alist-get 'alpha-background company-box-frame-parameters) 100)
+  (anthe/company-transparency)
   (with-eval-after-load 'company-box-doc
-    (setf (alist-get 'alpha-background company-box-doc-frame-parameters) 100))
+    (anthe/company-transparency))
   ;; The frame's shape follows the popup
   (when (fboundp 'anthe/window-gaps--update)
     (advice-add 'company-box--display :after #'anthe/window-gaps--update)))

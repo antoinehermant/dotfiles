@@ -142,6 +142,7 @@ message, `S-TAB` all, `C-j`/`C-k` move, `RET` opens it in mu4e, `q` quits).
 ### 2026-11-13
 
 - Popups (`anthe-popper.el`): the popup window has a tab per popup of the current workspace (vterms, Python shells, *Messages*, help...), in a fixed order, an icon for their kind, the one shown highlighted as in the top bar; a click shows one. `M-`` shows the popup, then the next tab (`C-u -1 M-`` the previous); it no longer skips a vterm not yet closed once. Popups belong to the workspace they are made or shown in, not to the project of their directory; those of none (*Messages*) are in every workspace.
+- Company popup see-through as the frames (`SPC t t`, `+`/`-`), 5 points less; opaque at 0.
 - Popper tabs came back after a restart: they needed tab-line loaded first. Company in prose (org, text, agent-shell): the words of the open prose buffers, from three letters, the most used first, 6 shown at most.
 - `exit` in a vterm (or `exit()` in a Python shell) kills its buffer for good, also when it was shown in other workspaces: persp-mode only took it out of the current one, a dead terminal left in the buffer list.
 - New terminal moved from `SPC V` (shift) to `SPC v v`, next to `v n`/`v p`/`v r`. It opens in the popper popup: `multi-vterm` used `switch-to-buffer`, which skips popper and took the current window.
