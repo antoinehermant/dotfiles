@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Read or change a calendar event in khal's calendars (vdir .ics files).
+
+Run with khal's Python, which has icalendar (emacs/modules/anthe-week.el,
+`anthe-week-edit'):
+
+  calendar-event get  < {"dirs": [...], "uid": UID, "start": START}
+  calendar-event set  < {"dirs": [...], "uid": UID, "start": START,
+                         "scope": "this" | "all", "summary": ..., "location": ...,
+                         "description": ..., "new_start": ..., "new_end": ...,
+                         "alarms": [minutes before, ...]}
+  calendar-event new  < {"dir": DIR, "summary": ..., ... as set}
+
+START is the start of the occurrence shown, local time, "YYYY-MM-DDTHH:MM", or
+"YYYY-MM-DD" all day: an event repeating has an occurrence changed alone
+(scope "this", an override, RECURRENCE-ID), or all of them, moved by as much.
+Everything else in the file is kept (attendees, rules, time zones).
+"""
+
+import copy
+import datetime as dt
+import json
+import sys
+import uuid
+from pathlib import Path
+
+import icalendar
+
+
+def parse(text):
+    """A local time or a date from START's format."""
+    if "T" in text:
+        return dt.datetime.fromisoformat(text)
+    return dt.date.fromisoformat(text)
+
+
+def local(value):
+    """An event's time as local naive time, or a date."""
+    if isinstance(value, dt.datetime):
+        return value.astimezone().replace(tzinfo=None) if value.tzinfo else value
+    return value
+
+
+def like(naive, model):
+    """NAIVE, a local time or a date, in the kind and zone of MODEL."""
+    if not isinstance(naive, dt.datetime):
+        return naive
+    if isinstance(model, dt.datetime) and model.tzinfo:
+        return naive.astimezone().astimezone(model.tzinfo)
+    if isinstance(model, dt.datetime):
+        return naive
+    return naive.astimezone()
+
+
+def find(dirs, uid):
+    for directory in dirs:
+        for path in Path(directory).glob("*.ics"):
+            text = path.read_text()
+            if f"UID:{uid}" in text:
+                cal = icalendar.Calendar.from_ical(text)
+                if any(str(c.get("UID")) == uid for c in cal.walk("VEVENT")):
+                    return path, cal
+    sys.exit(f"No event {uid}")
+
+
+def occurrence(cal, uid, start):
+    """The master event, and the override shown at START or None."""
+    events = [c for c in cal.walk("VEVENT") if str(c.get("UID")) == uid]
+    master = next((c for c in events if "RECURRENCE-ID" not in c), events[0])
+    override = next((c for c in events
+                     if "RECURRENCE-ID" in c and local(c.decoded("DTSTART")) == start), None)
+    return master, override
+
+
+def end_of(event):
+    if "DTEND" in event:
+        return event.decoded("DTEND")
+    if "DURATION" in event:
+        return event.decoded("DTSTART") + event.decoded("DURATION")
+    return event.decoded("DTSTART")
+
+
+def alarms(event):
+    minutes = []
+    for alarm in event.walk("VALARM"):
+        trigger = alarm.get("TRIGGER")
+        if str(alarm.get("ACTION", "")).upper() == "NONE" or trigger is None:
+            continue
+        if isinstance(trigger.dt, dt.timedelta) and trigger.params.get("RELATED", "START") == "START":
+            minutes.append(int(-trigger.dt.total_seconds() // 60))
+    return sorted(set(minutes), reverse=True)
+
+
+def get(request):
+    _, cal = find(request["dirs"], request["uid"])
+    master, override = occurrence(cal, request["uid"], parse(request["start"]))
+    event = override or master
+    start = parse(request["start"]) if "RRULE" in master and not override else local(event.decoded("DTSTART"))
+    length = end_of(event) - event.decoded("DTSTART")
+    return {
+        "summary": str(event.get("SUMMARY", "")),
+        "location": str(event.get("LOCATION", "")),
+        "description": str(event.get("DESCRIPTION", "")),
+        "start": start.isoformat(timespec="minutes") if isinstance(start, dt.datetime) else start.isoformat(),
+        "end": (lambda e: e.isoformat(timespec="minutes") if isinstance(e, dt.datetime) else e.isoformat())(
+            start + length if isinstance(start, dt.datetime) else local(end_of(event))),
+        "alarms": alarms(event),
+        "recurring": "RRULE" in master or "RDATE" in master,
+        "override": override is not None,
+    }
+
+
+def set_text(event, key, value):
+    if key in event:
+        del event[key]
+    if value:
+        event.add(key, value)
+
+
+def set_times(event, start, end):
+    old = event.decoded("DTSTART")
+    for key in ("DTSTART", "DTEND", "DURATION"):
+        if key in event:
+            del event[key]
+    event.add("DTSTART", like(start, old))
+    event.add("DTEND", like(end, old))
+
+
+def set_alarms(event, minutes, summary):
+    event.subcomponents = [c for c in event.subcomponents if c.name != "VALARM"]
+    for m in minutes:
+        alarm = icalendar.Alarm()
+        alarm.add("ACTION", "DISPLAY")
+        alarm.add("TRIGGER", dt.timedelta(minutes=-m))
+        alarm.add("DESCRIPTION", summary or "Reminder")
+        event.add_component(alarm)
+
+
+def shift_occurrences(cal, uid, master, shift):
+    """The overrides' RECURRENCE-ID and the master's EXDATE moved by SHIFT."""
+    model = master.decoded("DTSTART")
+    for c in cal.walk("VEVENT"):
+        if str(c.get("UID")) == uid and "RECURRENCE-ID" in c:
+            rid = like(local(c.decoded("RECURRENCE-ID")) + shift, model)
+            del c["RECURRENCE-ID"]
+            c.add("RECURRENCE-ID", rid)
+    if "EXDATE" in master:
+        exdates = master.get("EXDATE")
+        days = [d.dt for e in (exdates if isinstance(exdates, list) else [exdates]) for d in e.dts]
+        del master["EXDATE"]
+        for d in days:
+            master.add("EXDATE", like(local(d) + shift, model))
+
+
+def touch(event):
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    for key in ("DTSTAMP", "LAST-MODIFIED"):
+        if key in event:
+            del event[key]
+        event.add(key, now)
+    sequence = int(event.get("SEQUENCE", 0)) + 1
+    if "SEQUENCE" in event:
+        del event["SEQUENCE"]
+    event.add("SEQUENCE", sequence)
+
+
+def set_(request):
+    path, cal = find(request["dirs"], request["uid"])
+    shown = parse(request["start"])
+    master, override = occurrence(cal, request["uid"], shown)
+    new_start, new_end = parse(request["new_start"]), parse(request["new_end"])
+    repeating = "RRULE" in master or "RDATE" in master
+
+    if repeating and request.get("scope") == "all":
+        # All of them, moved as this one is; the occurrences changed alone
+        # and those left out with them
+        event = master
+        old_start = local(event.decoded("DTSTART"))
+        if isinstance(new_start, dt.datetime) == isinstance(old_start, dt.datetime):
+            shift = new_start - (local(override.decoded("RECURRENCE-ID")) if override else shown)
+            set_times(event, old_start + shift, old_start + shift + (new_end - new_start))
+            if shift:
+                shift_occurrences(cal, request["uid"], master, shift)
+        else:
+            set_times(event, new_start, new_end)
+    elif repeating and not override:
+        # This occurrence only: an override of it, from the master
+        event = copy.deepcopy(master)
+        for key in ("RRULE", "RDATE", "EXDATE", "EXRULE"):
+            if key in event:
+                del event[key]
+        event.add("RECURRENCE-ID", like(shown, master.decoded("DTSTART")))
+        cal.add_component(event)
+        set_times(event, new_start, new_end)
+    else:
+        event = override or master
+        set_times(event, new_start, new_end)
+
+    set_text(event, "SUMMARY", request["summary"])
+    set_text(event, "LOCATION", request["location"])
+    set_text(event, "DESCRIPTION", request["description"])
+    set_alarms(event, request["alarms"], request["summary"])
+    touch(event)
+    # Written as a whole, the old file replaced once complete
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    tmp.write_bytes(cal.to_ical())
+    tmp.replace(path)
+    return {"file": str(path)}
+
+
+def local_zone():
+    """The system's time zone, by name (for the event's VTIMEZONE)."""
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(Path("/etc/timezone").read_text().strip())
+    except (OSError, ValueError):
+        link = str(Path("/etc/localtime").resolve())
+        return ZoneInfo(link.split("zoneinfo/", 1)[1])
+
+
+def new(request):
+    cal = icalendar.Calendar()
+    cal.add("PRODID", "-//anthe-week//calendar-event//EN")
+    cal.add("VERSION", "2.0")
+    event = icalendar.Event()
+    uid = str(uuid.uuid4())
+    event.add("UID", uid)
+    start, end = parse(request["new_start"]), parse(request["new_end"])
+    if isinstance(start, dt.datetime):
+        zone = local_zone()
+        start, end = start.replace(tzinfo=zone), end.replace(tzinfo=zone)
+    event.add("DTSTART", start)
+    event.add("DTEND", end)
+    set_text(event, "SUMMARY", request["summary"])
+    set_text(event, "LOCATION", request["location"])
+    set_text(event, "DESCRIPTION", request["description"])
+    set_alarms(event, request["alarms"], request["summary"])
+    touch(event)
+    cal.add_component(event)
+    cal.add_missing_timezones()
+    path = Path(request["dir"]) / f"{uid}.ics"
+    path.write_bytes(cal.to_ical())
+    return {"file": str(path), "uid": uid}
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    request = json.load(sys.stdin)
+    if command == "get":
+        print(json.dumps(get(request)))
+    elif command == "set":
+        print(json.dumps(set_(request)))
+    elif command == "new":
+        print(json.dumps(new(request)))
+    else:
+        sys.exit(__doc__)
