@@ -537,6 +537,8 @@ starts following the cursor."
   "K" (anthe-viewers--keys "K")
   (kbd "C-d") (anthe-viewers--keys "C-d")
   (kbd "C-u") (anthe-viewers--keys "C-u")
+  (kbd "C-e") (anthe-viewers--keys "C-e") ; a step, as evil's line
+  (kbd "C-y") (anthe-viewers--keys "C-y")
   (kbd "C-f") (anthe-viewers--keys "C-f")
   (kbd "C-b") (anthe-viewers--keys "C-b")
   "gg" (anthe-viewers--keys "g g")
