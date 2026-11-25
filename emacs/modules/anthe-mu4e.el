@@ -1481,5 +1481,12 @@ The latest and the unread messages are expanded, without what they quote."
 
 (add-hook 'org-msg-edit-mode-hook #'anthe/mu4e--org-msg-move-separator)
 
+;; mu4e's main view in the current window, the others kept: mu4e shows it
+;; with `display-buffer-full-frame', which closed them (a rule here comes
+;; before its own)
+(add-to-list 'display-buffer-alist
+             '("\\`\\*mu4e-main\\*\\'"
+               (display-buffer-reuse-window display-buffer-same-window)))
+
 (provide 'anthe-mu4e)
 ;;; anthe-mu4e.el ends here
