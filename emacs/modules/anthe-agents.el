@@ -50,36 +50,32 @@
 
   (evil-define-key 'normal agent-shell-mode-map (kbd "gC") #'anthe/agent-shell-compose-beside))
 
-(defvar-local anthe/agent-shell--compose-window nil
-  "The window `anthe/agent-shell-compose-beside' opened for this buffer.")
-
+;; The compose buffer is a popup on the right (anthe-popper.el), whichever
+;; command opens it.  Sending or cancelling closes its window: the windows
+;; that showed it before, now showing something else (the buffer killed, or
+;; buried) or nothing; then the shell's window is selected.
 (defun anthe/agent-shell-compose-beside ()
-  "Like `agent-shell-prompt-compose', but beside the shell to keep it in view.
-Sending or cancelling closes the compose window again."
+  "Compose a prompt beside the shell, in the popup on the right."
   (interactive)
-  (let ((agent-shell-display-action
-         '((display-buffer-reuse-window display-buffer-in-direction)
-           (direction . right)
-           (window-width . 0.4))))
-    (agent-shell-prompt-compose))
-  (when (derived-mode-p 'agent-shell-viewport-edit-mode)
-    (setq-local anthe/agent-shell--compose-window (selected-window))))
+  (agent-shell-prompt-compose))
 
 (defun anthe/agent-shell--close-compose-window (fn &rest args)
-  "Call FN with ARGS, then close the window of the compose buffer beside the shell.
-Sending kills the compose buffer, but its window would show the shell."
-  (let ((window anthe/agent-shell--compose-window)
-        (shell-buffer (ignore-errors (agent-shell-viewport--shell-buffer))))
+  "Call FN with ARGS, then close the windows of the compose buffer: it was
+sent or left, unless still being composed (a discard not confirmed)."
+  (let* ((viewport (current-buffer))
+         (windows (get-buffer-window-list viewport nil t))
+         (shell-buffer (ignore-errors (agent-shell-viewport--shell-buffer))))
     (apply fn args)
-    ;; Unless the compose goes on (a discard not confirmed)
-    (when (and (window-live-p window)
-               (not (one-window-p))
-               (not (with-current-buffer (window-buffer window)
-                      (derived-mode-p 'agent-shell-viewport-edit-mode))))
-      (delete-window window)
-      (when-let* ((shell-window (and (buffer-live-p shell-buffer)
-                                     (get-buffer-window shell-buffer))))
-        (select-window shell-window)))))
+    (dolist (window windows)
+      (when (and (window-live-p window)
+                 (not (and (eq (window-buffer window) viewport)
+                           (with-current-buffer viewport
+                             (derived-mode-p 'agent-shell-viewport-edit-mode))))
+                 (not (one-window-p nil (window-frame window))))
+        (delete-window window)))
+    (when-let* ((shell-window (and (buffer-live-p shell-buffer)
+                                   (get-buffer-window shell-buffer))))
+      (select-window shell-window))))
 
 (dolist (command '(agent-shell-viewport-compose-send agent-shell-viewport-compose-cancel))
   (advice-add command :around #'anthe/agent-shell--close-compose-window))

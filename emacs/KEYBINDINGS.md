@@ -87,6 +87,7 @@ message, `S-TAB` all, `C-j`/`C-k` move, `RET` opens it in mu4e, `q` quits).
   which do nothing in these read-only buffers. `J` (`mu4e-search-maildir`)
   asks for the account, then the folder.
 - agent-shell: `gC` opens the compose buffer beside the shell.
+- agent-shell's compose buffer is a popper popup, on the right beside its shell, however it is opened (`gC` or agent-shell's own keys), and in the popup tabs and `M-`` with the others. `C-c C-c` (send) and `C-c C-k` (cancel) close its window, also when it was first shown busy (view mode) or went through the history: the window was kept on the buffer, which agent-shell's mode changes cleared.
 - Notifications under `SPC z` (free in Doom): `z z` dismiss, `z a` dismiss
   all, `z o` open, `z h` bring back the last. Leader rather than super, as
   usual; in a qutebrowser window in insert mode, `Escape` first. With the

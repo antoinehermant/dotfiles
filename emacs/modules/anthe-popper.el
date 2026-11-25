@@ -18,6 +18,8 @@
 ;;  prefix the previous one.  It takes the tabs as they are, so a popup is
 ;;  never left out (popper's own cycle forgot those not yet closed once).
 ;;  SPC ` shows or hides the popup.
+;;  agent-shell's compose buffer is a popup too, on the right, beside its
+;;  shell (anthe-agents.el closes it on sending).
 ;;
 ;;; Code:
 
@@ -37,8 +39,26 @@
           help-mode
           compilation-mode
           "\\*eshell*\\*$" eshell-mode
-          "\\*vterm*\\*$" vterm-mode))
+          "\\*vterm*\\*$" vterm-mode
+          ;; agent-shell's compose buffer, on the right (below)
+          agent-shell-viewport-edit-mode agent-shell-viewport-view-mode))
+  (setq popper-display-function #'anthe/popper-display)
   (popper-mode +1))
+
+(defvar anthe/popper-right-modes '(agent-shell-viewport-edit-mode agent-shell-viewport-view-mode)
+  "The popups shown on the right, beside what they belong to, not at the bottom.")
+
+(defvar anthe/popper-right-width 0.4)
+
+(defun anthe/popper-display (buffer &optional alist)
+  "Show the popup BUFFER at the bottom, or on the right: agent-shell's
+compose buffer, beside its shell (`anthe/popper-right-modes')."
+  (if (memq (buffer-local-value 'major-mode buffer) anthe/popper-right-modes)
+      (select-window
+       (display-buffer-in-side-window
+        buffer (append alist `((side . right) (slot . 0)
+                               (window-width . ,anthe/popper-right-width)))))
+    (popper-select-popup-at-bottom buffer alist)))
 
 (map! :leader
       :desc "popper" "`" #'popper-toggle)
