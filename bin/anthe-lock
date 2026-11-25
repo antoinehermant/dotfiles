@@ -11,13 +11,22 @@
 # Run by Emacs (SPC k z, SPC k Z) and by xss-lock, which locks before the
 # laptop sleeps and after 10 minutes idle (exwm-desktop.el).
 
-wallpaper=/usr/share/backgrounds/Resolute_Raccoon_Wallpaper_Dimmed_3840x2160.png
+#   anthe-lock --background   only make the blurred wallpaper (when it changes,
+#                       exwm-desktop.el; EXWM's loading screen shows it too)
+
+# The wallpaper set, the last file feh was given (~/.fehbg, written by feh)
+wallpaper=$(sed -n "s/.*'\(\/[^']*\)'.*/\1/p" "$HOME/.fehbg" 2>/dev/null | tail -n 1)
+[ -r "$wallpaper" ] || wallpaper=/usr/share/backgrounds/Resolute_Raccoon_Wallpaper_Dimmed_3840x2160.png
 font="Ubuntu Sans"
 # The wallpaper blurred and tinted Night Owl blue, so the ring and the text
-# read on it; made once
+# read on it; made again when the wallpaper changes (its name kept beside)
 background=${XDG_CACHE_HOME:-$HOME/.cache}/anthe-lock.png
-[ "$background" -nt "$wallpaper" ] ||
-    convert "$wallpaper" -resize 50% -blur 0x24 -fill '#011627' -colorize 45% "$background"
+if [ ! "$background" -nt "$wallpaper" ] || [ "$(cat "$background.source" 2>/dev/null)" != "$wallpaper" ]; then
+    convert "$wallpaper" -resize 50% -blur 0x24 -fill '#011627' -colorize 45% "png:$background.new" &&
+        mv "$background.new" "$background" &&
+        printf '%s\n' "$wallpaper" > "$background.source"
+fi
+[ "$1" = --background ] && exit 0
 
 # The ring: "jarvis", the HUD's (rcfiles/i3lock/jarvis-ring.patch), or "plain"
 ring=jarvis
