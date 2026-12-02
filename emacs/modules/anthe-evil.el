@@ -48,6 +48,11 @@
         (send-string-to-terminal code)))))
 
 (add-hook 'post-command-hook #'anthe/tty-cursor-h)
+;; What is yanked or killed there goes to the terminal's clipboard too (OSC
+;; 52): through tmux (set-clipboard on) to the laptop's vterm, which puts it
+;; in the kill ring and the clipboard (anthe-vterm.el).  Told, not asked:
+;; tmux doesn't answer Emacs's question
+(setq xterm-extra-capabilities '(setSelection))
 ;; Back to the terminal's own on leaving
 (add-hook 'kill-emacs-hook
           (lambda () (unless (display-graphic-p) (send-string-to-terminal "\e[0 q"))))
