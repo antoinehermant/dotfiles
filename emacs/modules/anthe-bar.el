@@ -10,8 +10,10 @@
 ;;  the processors and memory used (a click opens proced),
 ;;  the USB drives plugged in (a click opens a menu to open or eject them),
 ;;  Bluetooth (a click opens a menu to turn it on or off and to connect the
-;;  paired devices), the network, caffeine (a cup: a click keeps the
-;;  screen on, exwm-desktop.el) and the battery.
+;;  paired devices), the network (a click chooses a Wi-Fi network), the
+;;  notifications (a bell: a click opens the latest, and mutes them for a
+;;  meeting, anthe-control.el), caffeine (a cup: a click keeps the screen
+;;  on, exwm-desktop.el) and the battery.
 ;;
 ;;  It is Emacs's own tab bar, shown on the EXWM workspaces only, not on
 ;;  floating windows.  While it shows, the time and the battery leave the
@@ -220,7 +222,8 @@ paired devices, the connected ones ticked."
                      (concat "org.freedesktop.NetworkManager" interface) property))
 
 (defun anthe-bar--network ()
-  "The connection used, its Wi-Fi strength, and a VPN if one is on."
+  "The connection used, its Wi-Fi strength, and a VPN if one is on.  A
+click opens `anthe-bar-network-menu'."
   (let* ((primary (anthe-bar--nm "/org/freedesktop/NetworkManager" "" "PrimaryConnection"))
          (connected (and primary (not (equal primary "/"))))
          (type (and connected (anthe-bar--nm primary ".Connection.Active" "Type")))
@@ -242,10 +245,120 @@ paired devices, the connected ones ticked."
                             " " name)
                     (format "Wi-Fi %s, %d%%" name strength))))
            (t (list (anthe-bar--icon "nf-md-ethernet") (format "Wired: %s" name))))))
-    (if vpn
-        (list (concat (anthe-bar--icon "nf-md-vpn" 'success) " " (car link))
-              (concat (cadr link) ", VPN on"))
-      link)))
+    (when vpn
+      (setq link (list (concat (anthe-bar--icon "nf-md-vpn" 'success) " " (car link))
+                       (concat (cadr link) ", VPN on"))))
+    (list (car link) (concat (cadr link) "\nClick: choose a Wi-Fi network")
+          #'anthe-bar-network-menu)))
+
+;;; Wi-Fi: a click on the network chooses one
+
+(defun anthe-bar--wifi-device ()
+  "The Wi-Fi device's D-Bus path, nil without one."
+  (seq-find (lambda (path) (eq (anthe-bar--nm path ".Device" "DeviceType") 2))
+            (anthe-bar--nm "/org/freedesktop/NetworkManager" "" "Devices")))
+
+(defun anthe-bar--wifi-saved ()
+  "The Wi-Fi connections saved, as an alist (SSID . UUID)."
+  (delq nil
+        (mapcar (lambda (path)
+                  (let* ((settings (dbus-call-method
+                                    :system "org.freedesktop.NetworkManager" path
+                                    "org.freedesktop.NetworkManager.Settings.Connection"
+                                    "GetSettings"))
+                         (wifi (cadr (assoc "802-11-wireless" settings)))
+                         ;; Each value in a list of its own
+                         (ssid (caadr (assoc "ssid" wifi))))
+                    (when ssid
+                      (cons (anthe-bar--bytes ssid)
+                            (caadr (assoc "uuid" (cadr (assoc "connection" settings))))))))
+                (anthe-bar--nm "/org/freedesktop/NetworkManager/Settings" ".Settings" "Connections"))))
+
+(defun anthe-bar--wifi-networks (device)
+  "The networks DEVICE sees, strongest first, each SSID once, as plists:
+:ssid, :strength, :secure, :active."
+  (let ((active (anthe-bar--nm device ".Device.Wireless" "ActiveAccessPoint"))
+        (networks nil))
+    (dolist (ap (anthe-bar--nm device ".Device.Wireless" "AccessPoints"))
+      (ignore-errors
+        (let ((ssid (anthe-bar--bytes (anthe-bar--nm ap ".AccessPoint" "Ssid")))
+              (strength (anthe-bar--nm ap ".AccessPoint" "Strength")))
+          (unless (string-empty-p ssid)
+            (let ((known (seq-find (lambda (n) (equal (plist-get n :ssid) ssid)) networks))
+                  (network (list :ssid ssid :strength strength
+                                 :secure (or (/= 0 (anthe-bar--nm ap ".AccessPoint" "WpaFlags"))
+                                             (/= 0 (anthe-bar--nm ap ".AccessPoint" "RsnFlags")))
+                                 :active (equal ap active))))
+              (cond ((not known) (push network networks))
+                    ((or (plist-get network :active) (> strength (plist-get known :strength)))
+                     (setq networks (cons network (delq known networks))))))))))
+    (sort networks :key (lambda (n) (plist-get n :strength)) :reverse t)))
+
+(defun anthe-bar--nmcli (input &rest args)
+  "Run nmcli with ARGS in the background, INPUT (or nil) on its input, its
+outcome in the echo area, and look again once done."
+  (let* ((buffer (generate-new-buffer " *nmcli*"))
+         (process
+          (make-process
+           :name "nmcli" :buffer buffer :noquery t :connection-type 'pipe
+           :command `("timeout" "45" "nmcli" ,@args)
+           :sentinel (lambda (process _event)
+                       (unless (process-live-p process)
+                         (let ((lines (split-string (with-current-buffer buffer (buffer-string))
+                                                    "\n" t "[ \t\r]+")))
+                           (message "Network: %s"
+                                    (if (eq (process-exit-status process) 124) "no answer"
+                                      (or (car (last lines)) "done"))))
+                         (kill-buffer buffer)
+                         (anthe-bar--look))))))
+    (when input
+      (process-send-string process (concat input "\n")))
+    (process-send-eof process)))
+
+(defun anthe-bar-wifi-connect (ssid)
+  "Connect to the Wi-Fi network SSID: with its saved connection if there is
+one, else asking its password if it has one."
+  (let ((saved (cdr (assoc ssid (anthe-bar--wifi-saved))))
+        (secure (plist-get (seq-find (lambda (n) (equal (plist-get n :ssid) ssid))
+                                     (anthe-bar--wifi-networks (anthe-bar--wifi-device)))
+                           :secure)))
+    (message "Connecting to %s…" ssid)
+    (cond (saved (anthe-bar--nmcli nil "connection" "up" "uuid" saved))
+          ;; The password on nmcli's input, not in its arguments, which show
+          (secure (anthe-bar--nmcli (read-passwd (format "Password for %s: " ssid))
+                                    "--ask" "device" "wifi" "connect" ssid))
+          (t (anthe-bar--nmcli nil "device" "wifi" "connect" ssid)))))
+
+(defun anthe-bar-network-menu ()
+  "A menu to connect to a Wi-Fi network, the one used ticked, its strength
+by each; to look again for them, turn Wi-Fi on or off, or edit the
+connections."
+  (interactive)
+  (let* ((device (anthe-bar--wifi-device))
+         (on (anthe-bar--nm "/org/freedesktop/NetworkManager" "" "WirelessEnabled"))
+         (saved (and device on (mapcar #'car (anthe-bar--wifi-saved)))))
+    (when (and device on)
+      ;; For the next time: the list is the last scan's
+      (ignore-errors
+        (dbus-call-method :system "org.freedesktop.NetworkManager" device
+                          "org.freedesktop.NetworkManager.Device.Wireless" "RequestScan"
+                          '(:array :signature "{sv}"))))
+    (popup-menu
+     `("Network"
+       ,@(when (and device on)
+           (mapcar (lambda (n)
+                     (let ((ssid (plist-get n :ssid)))
+                       (vector (format "%s   %d%%%s%s" ssid (plist-get n :strength)
+                                       (if (plist-get n :secure) "  🔒" "")
+                                       (if (member ssid saved) "  ✓ saved" ""))
+                               `(anthe-bar-wifi-connect ,ssid)
+                               :style 'toggle :selected (plist-get n :active))))
+                   (anthe-bar--wifi-networks device)))
+       "--"
+       ,@(when device
+           (list (vector (if on "Turn Wi-Fi off" "Turn Wi-Fi on")
+                         `(anthe-bar--nmcli nil "radio" "wifi" ,(if on "off" "on")))))
+       ["Edit the connections" (start-process "nm-connection-editor" nil "nm-connection-editor")]))))
 
 (defun anthe-bar--sentence (text)
   "TEXT, like \"fully-charged\", as \"Fully charged\"."
@@ -474,13 +587,76 @@ click switches it (exwm-desktop.el)."
               "The screen locks when idle\nClick: caffeine, the screen stays on")
             #'anthe-caffeine-mode))))
 
+;;; Notifications: a bell, crossed while muted (anthe-control.el); a click
+;;; opens the drawer, the latest notifications
+
+(defun anthe-bar--notifications ()
+  "A bell, crossed while the notifications are muted, with how many came
+meanwhile.  A click opens `anthe-bar-notifications-menu'."
+  (when (fboundp 'anthe/notifications-muted-p)
+    (if (anthe/notifications-muted-p)
+        (let ((missed (length (anthe/notifications-missed))))
+          (list (concat (anthe-bar--icon "nf-md-bell_off" 'warning)
+                        (when (> missed 0) (propertize (format " %d" missed) 'face 'warning)))
+                (format "Notifications muted, %d came meanwhile\nClick: see them, or show them again"
+                        missed)
+                #'anthe-bar-notifications-menu))
+      (list (anthe-bar--icon "nf-md-bell_outline" 'shadow)
+            "Notifications pop up\nClick: the latest, or mute them for a meeting"
+            #'anthe-bar-notifications-menu))))
+
+(defun anthe-bar--plain (text)
+  "TEXT without its markup, on one line."
+  (string-trim (replace-regexp-in-string
+                "[ \t\n]+" " " (replace-regexp-in-string "<[^>]*>" "" (or text "")))))
+
+(defun anthe-bar--uptime ()
+  "The time since boot, suspended included, in microseconds: dunst's
+notifications' time."
+  (* 1e6 (string-to-number (anthe-bar--proc "/proc/uptime"))))
+
+(defun anthe-bar-notifications-menu ()
+  "The drawer: mute or show the notifications, and the latest ones, those
+come while muted first; one chosen pops up again (its action there)."
+  (interactive)
+  (let* ((muted (anthe/notifications-muted-p))
+         (history (seq-take (anthe/dunst-history) 20))
+         (now (ignore-errors (anthe-bar--uptime)))
+         (after (or (and muted anthe/notifications-muted-after) most-positive-fixnum))
+         (item (lambda (n)
+                 (let* ((summary (anthe-bar--plain (cdr (assoc "summary" n))))
+                        (body (anthe-bar--plain (cdr (assoc "body" n))))
+                        (time (and now (format-time-string
+                                        "%H:%M" (time-subtract nil (/ (- now (cdr (assoc "timestamp" n)))
+                                                                      1e6))))))
+                   (vector (truncate-string-to-width
+                            (concat (when time (concat time "  "))
+                                    (cdr (assoc "appname" n)) ": " summary
+                                    (unless (string-empty-p body) (concat " — " body)))
+                            80 nil nil "…")
+                           `(anthe/dunst-call "NotificationPopHistory" :uint32 ,(cdr (assoc "id" n)))))))
+         (new (seq-filter (lambda (n) (> (cdr (assoc "id" n)) after)) history))
+         (old (seq-remove (lambda (n) (> (cdr (assoc "id" n)) after)) history)))
+    (popup-menu
+     `("Notifications"
+       [,(if muted "Show the popups again" "Mute the popups, for a meeting")
+        (anthe/notifications-mute ,(if muted -1 1))]
+       "--"
+       ,@(when new (cons (format "Came while muted (%d)" (length new)) (mapcar item new)))
+       ,@(when (and new old) '("--"))
+       ,@(when old (cons "Earlier" (mapcar item old)))
+       ,@(unless history '(["No notification" ignore :active nil]))
+       "--"
+       ["Clear them all" (anthe/dunst-call "NotificationClearHistory") :active ,(and history t)]))))
+
 (defun anthe-bar--look ()
   "Look at Claude's limits, the system, the drives, Bluetooth, the network
 and the battery, and redraw the bar."
   (setq anthe-bar--status
         (delq nil (mapcar (lambda (look) (ignore-errors (funcall look)))
                           '(anthe-bar--claude anthe-bar--system anthe-bar--drives-status
-                            anthe-bar--bluetooth anthe-bar--network anthe-bar--caffeine
+                            anthe-bar--bluetooth anthe-bar--network anthe-bar--notifications
+                            anthe-bar--caffeine
                             anthe-bar--battery))))
   (force-mode-line-update t))
 

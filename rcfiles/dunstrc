@@ -67,3 +67,11 @@
 [bell]
     summary = "*"
     script = ~/.local/bin/notify-bell
+
+# Muted, for a meeting (the bell in Emacs's top bar, SPC z m): every
+# notification goes to the history without popping up, nor ringing
+# (bin/notify-bell). Off when dunst starts
+[muted]
+    summary = "*"
+    enabled = false
+    skip_display = true
