@@ -241,6 +241,18 @@ Sidlerstrasse 5, CH-3012 Bern
                         (if (anthe/mu4e--gmail-inbox-p msg)
                             (mu4e--server-remove docid)
                           (mu4e--server-move docid (mu4e--mark-check-target target) "-N")))))
+  ;; On a folded thread, d, r and D mark all its messages, not only the
+  ;; one shown (T t marks any thread, folded or not, with a mark asked)
+  (dolist (pair '((mu4e-headers-mark-for-trash . trash)
+                  (mu4e-headers-mark-for-refile . refile)
+                  (mu4e-headers-mark-for-delete . delete)))
+    (advice-add (car pair) :around
+                (let ((mark (cdr pair)))
+                  (lambda (fn &rest args)
+                    (if (and (derived-mode-p 'mu4e-headers-mode) (mu4e-thread-is-folded))
+                        (anthe/mu4e-mark-folded-thread mark)
+                      (apply fn args))))
+                `((name . ,(intern (format "anthe/mu4e-thread-%s" (cdr pair)))))))
 
   ;; Send through the SMTP server of the current context, the passwords
   ;; are read from ~/.authinfo, but for Microsoft 365 (UniBe) which only
@@ -555,6 +567,14 @@ kept after both versions; messages with other MML tags are left alone."
 (defun anthe/mu4e--account-field (msg)
   "Return the mailbox column of MSG in the message list."
   (propertize (or (anthe/mu4e--account msg) "") 'face 'shadow))
+
+(defun anthe/mu4e-mark-folded-thread (mark)
+  "Mark with MARK all the messages of the folded thread at point, then go
+to the next thread."
+  (let ((start (point)))
+    (mu4e-headers-mark-thread-using-markpair (cons mark nil))
+    (goto-char start)
+    (mu4e-headers-next-thread)))
 
 (defun anthe/mu4e--gmail-inbox-p (msg)
   "Return non-nil if MSG is in the inbox of a Gmail account."
