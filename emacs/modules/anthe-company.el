@@ -11,7 +11,8 @@
 ;;    opens it, as on a single /;
 ;;  - in code: the language's completion (LSP or the mode's), then snippets,
 ;;    then the words of the buffer in code;
-;;  - in org: org-roam's titles (a title chosen becomes a link) with the
+;;  - in org: org-roam's titles (a title chosen becomes a link; a note's icon
+;;    and "note" by them) with the
 ;;    words of the buffer, from 4 letters, together; org's own too (links in
 ;;    [[, tags, #+ keywords);
 ;;  - in text and agent-shell: the words of the buffer and of the other
@@ -112,8 +113,12 @@ as it, else not at all, the next completion answering."
                        (buffer-substring-no-properties (nth 0 result) (nth 1 result))))
               ((let ((case-fold-search t))
                  (seq-some (lambda (title) (string-match-p regexp title)) (nth 2 result)))))
-    ;; Not :exclusive no, which needs a title starting as the word
-    (append (take 3 result) (map-delete (copy-sequence (nthcdr 3 result)) :exclusive))))
+    ;; Not :exclusive no, which needs a title starting as the word; told
+    ;; from the words by a note's icon and "note" by them (company-box)
+    (append (take 3 result)
+            (list :company-kind (lambda (_) 'file)
+                  :annotation-function (lambda (_) " note"))
+            (map-delete (copy-sequence (nthcdr 3 result)) :exclusive))))
 
 (after! org-roam
   (advice-add 'org-roam-complete-everywhere :around #'anthe/company-roam-titles-a))
@@ -206,6 +211,13 @@ little less, to read it well; opaque without."
   (anthe/company-colours)
   ;; No border: the corners are rounded instead
   (setf (alist-get 'internal-border-width company-box-frame-parameters) 0)
+  ;; The popup's frames show the popup only: never split, nor another
+  ;; buffer shown in them (a shell, a PDF, once showed inside the popup)
+  (setf (alist-get 'unsplittable company-box-frame-parameters) t
+        (alist-get 'no-other-frame company-box-frame-parameters) t)
+  (with-eval-after-load 'company-box-doc
+    (setf (alist-get 'unsplittable company-box-doc-frame-parameters) t
+          (alist-get 'no-other-frame company-box-doc-frame-parameters) t))
   (anthe/company-transparency)
   (with-eval-after-load 'company-box-doc
     (anthe/company-transparency))
