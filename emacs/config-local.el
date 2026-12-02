@@ -181,5 +181,10 @@ connect the mouse, the two being used together."
   '(anthe-bar-workspace :foreground "#8a9ba8")
   '(anthe-bar-clock :weight bold :foreground "#D6DEEB"))
 
+;; (setq anthe/window-edge-colour "#C792EA")  ; Night Owl's cyan; nil = the bar's purple
+(setq anthe/window-edge-colour "#7FDBCA")  ; Night Owl's cyan; nil = the bar's purple
+(setq anthe/window-edge-width 2)           ; thickness in pixels
+(setq anthe/window-edge-glow '( 2 . 0.5))  ; glow: 3 pixels wide, 35 % opaque; nil = no glow
+
 (provide 'config-local)
 ;;; config-local.el ends here

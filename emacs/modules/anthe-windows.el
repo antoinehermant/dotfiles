@@ -93,87 +93,6 @@ otherwise the left or top one, so the border follows the key."
 (map! :leader
       :desc "Resize windows" "w ." #'anthe/window-resize)
 
-;;; A gentle flash of the window switched into, to see where the cursor went
-;;; among many windows: its text's background goes a little towards the text
-;;; colour and fades back.  Only with three windows or more on the frame; not
-;;; on coming back from the minibuffer, nor in EXWM buffers (an X window,
-;;; which an overlay can't tint).
-
-(defvar anthe/window-flash-strength 0.09
-  "How far towards the text colour the flash takes the background, 0 to 1.")
-
-(defvar anthe/window-flash-duration 0.4
-  "Seconds the flash takes to fade.")
-
-(defvar anthe/window-flash--steps 12)
-(defvar anthe/window-flash--overlay nil)
-(defvar anthe/window-flash--timer nil)
-(defvar anthe/window-flash--last nil
-  "The window last selected, but the minibuffer's.")
-
-(defun anthe/window-flash--stop ()
-  "End the flash going on."
-  (when (timerp anthe/window-flash--timer)
-    (cancel-timer anthe/window-flash--timer))
-  (when (overlayp anthe/window-flash--overlay)
-    (delete-overlay anthe/window-flash--overlay))
-  (setq anthe/window-flash--timer nil
-        anthe/window-flash--overlay nil))
-
-(defun anthe/window-flash (&optional window)
-  "Flash the text of WINDOW, the selected one by default, gently."
-  (interactive)
-  (anthe/window-flash--stop)
-  (let* ((window (or window (selected-window)))
-         (background (color-name-to-rgb (face-background 'default nil t)))
-         (foreground (color-name-to-rgb (face-foreground 'default nil t)))
-         (overlay (with-current-buffer (window-buffer window)
-                    (make-overlay (window-start window) (window-end window t))))
-         (step 0))
-    (when (and background foreground)
-      ;; Only in this window, should the buffer show in others
-      (overlay-put overlay 'window window)
-      (overlay-put overlay 'priority 1000)
-      (setq anthe/window-flash--overlay overlay
-            anthe/window-flash--timer
-            (run-at-time
-             0 (/ anthe/window-flash-duration anthe/window-flash--steps)
-             (lambda ()
-               (if (>= step anthe/window-flash--steps)
-                   (anthe/window-flash--stop)
-                 ;; Fading fast first, then slowly
-                 (let ((amount (* anthe/window-flash-strength
-                                  (expt (- 1 (/ (float step) anthe/window-flash--steps)) 2))))
-                   (overlay-put overlay 'face
-                                `(:background
-                                  ,(apply #'color-rgb-to-hex
-                                          (append (cl-mapcar (lambda (b f) (+ b (* amount (- f b))))
-                                                             background foreground)
-                                                  '(2)))
-                                  :extend t)))
-                 (setq step (1+ step)))))))))
-
-(defun anthe/window-flash--selected (frame)
-  "Flash the window selected in FRAME, when it is another one."
-  (let ((window (frame-selected-window frame)))
-    (when (and (eq frame (selected-frame))
-               (not (window-minibuffer-p window))
-               (not (eq window anthe/window-flash--last)))
-      (setq anthe/window-flash--last window)
-      (unless (or (with-current-buffer (window-buffer window) (derived-mode-p 'exwm-mode))
-                  ;; With two windows, which one is selected is plain enough
-                  (< (length (window-list (window-frame window) 'nomini)) 3))
-        (anthe/window-flash window)))))
-
-(define-minor-mode anthe/window-flash-mode
-  "Flash the window switched into, gently."
-  :global t
-  (if anthe/window-flash-mode
-      (add-hook 'window-selection-change-functions #'anthe/window-flash--selected)
-    (remove-hook 'window-selection-change-functions #'anthe/window-flash--selected)))
-
-(anthe/window-flash-mode 1)
-
 ;;; Gaps between the windows
 
 ;; Gaps between the windows, and margins: left and right of the windows,
@@ -453,7 +372,8 @@ the child frames."
     (mapc #'anthe/window-gaps--fringes frames)
     (mapc #'anthe/window-gaps--shape frames)
     (mapc #'anthe/window-gaps--round-children frames)
-    (xcb:flush exwm--connection)))
+    (xcb:flush exwm--connection))
+  (anthe/window-edge--draw))
 
 (defun anthe/window-gaps--update (&rest _)
   "Shape the frames again, once the changes of this command are done."
@@ -500,6 +420,182 @@ through.  After changing their sizes, call this again to apply them."
   (add-hook 'emacs-startup-hook (lambda () (anthe/window-gaps-mode 1)) 90))
 
 (map! :leader :desc "Gaps between windows" "t G" #'anthe/window-gaps-mode)
+
+;;; An edge around the selected window, to see where the cursor is among
+;;; several: a fine ring in the gap around it, rounded as the window, and a
+;;; faint glow around the ring, as a neon's.  X windows of their own (the
+;;; gaps are holes in the frame), shaped as rings, just above the frame (the
+;;; applications' windows over them), letting the clicks through.  With two
+;;; windows or more on the frame, the gaps on.
+
+(defvar anthe/window-edge-width 2
+  "Pixels of the edge around the selected window.")
+
+(defvar anthe/window-edge-colour nil
+  "The edge's colour, as \"#C792EA\"; nil: the top bar's current workspace's,
+the theme's purple in Night Owl.  To change it, in config-local.el for
+instance: (setq anthe/window-edge-colour \"#7FDBCA\").")
+
+(defvar anthe/window-edge-glow '(3 . 0.35)
+  "The glow around the edge, (PIXELS . OPACITY) from 0 to 1; nil: none.")
+
+(defvar anthe/window-edge-glide nil
+  "Non-nil: the edge glides to the window selected (picom's animation of a
+window moved); nil: it shows there at once, made anew.")
+
+(defvar anthe/window-edge--layers nil
+  "The edge's X windows: an alist (LAYER ID . GEOMETRY), LAYER `edge' or
+`glow', GEOMETRY (X Y WIDTH HEIGHT) last set.")
+
+(defvar anthe/window-edge--last nil
+  "The window last selected, but the minibuffer's.")
+
+(defun anthe/window-edge--pixel ()
+  "The edge's colour as an X pixel, 0xRRGGBB."
+  (pcase-let ((`(,r ,g ,b) (color-values (or anthe/window-edge-colour
+                                              (face-background 'anthe-bar-current-workspace nil t)
+                                              (face-background 'cursor nil t)))))
+    (logior (ash (ash r -8) 16) (ash (ash g -8) 8) (ash b -8))))
+
+(defun anthe/window-edge--create (layer)
+  "A new X window for LAYER: of the edge's colour, see-through to the clicks,
+named for picom (rcfiles/picom/picom.conf), the glow faint."
+  (let ((id (xcb:generate-id exwm--connection))
+        (class (if anthe/window-edge-glide "anthe-window-edge-glide" "anthe-window-edge")))
+    (xcb:+request exwm--connection
+        (make-instance 'xcb:CreateWindow
+                       :depth 0 :wid id :parent exwm--root
+                       :x 0 :y 0 :width 1 :height 1 :border-width 0
+                       :class xcb:WindowClass:InputOutput :visual 0
+                       :value-mask (logior xcb:CW:BackPixel xcb:CW:OverrideRedirect)
+                       :background-pixel (anthe/window-edge--pixel)
+                       :override-redirect 1))
+    (xcb:+request exwm--connection
+        (make-instance 'xcb:icccm:set-WM_CLASS :window id :instance-name class :class-name class))
+    (when (eq layer 'glow)
+      ;; Its opacity, for picom
+      (xcb:+request exwm--connection
+          (make-instance 'xcb:ChangeProperty
+                         :mode xcb:PropMode:Replace :window id
+                         :property (exwm--intern-atom "_NET_WM_WINDOW_OPACITY")
+                         :type xcb:Atom:CARDINAL :format 32 :data-len 1
+                         :data (funcall (if xcb:lsb #'xcb:-pack-u4-lsb #'xcb:-pack-u4)
+                                        (round (* (cdr anthe/window-edge-glow) #xffffffff))))))
+    ;; No input: the clicks go to what is under
+    (xcb:+request exwm--connection
+        (make-instance 'xcb:shape:Rectangles
+                       :operation xcb:shape:SO:Set :destination-kind xcb:shape:SK:Input
+                       :ordering xcb:ClipOrdering:Unsorted
+                       :destination-window id :x-offset 0 :y-offset 0 :rectangles nil))
+    id))
+
+(defun anthe/window-edge--destroy (&optional layer)
+  "Do away with LAYER's X window, every layer's if nil."
+  (dolist (entry anthe/window-edge--layers)
+    (when (or (null layer) (eq (car entry) layer))
+      (xcb:+request exwm--connection (make-instance 'xcb:DestroyWindow :window (cadr entry)))))
+  (setq anthe/window-edge--layers
+        (and layer (assq-delete-all layer anthe/window-edge--layers))))
+
+(defun anthe/window-edge--window ()
+  "The window to edge, nil for none: the selected one, or the one left for
+the minibuffer; with two windows or more on the frame."
+  (let* ((frame (selected-frame))
+         (window (if (window-minibuffer-p) anthe/window-edge--last (selected-window))))
+    (and anthe/window-gaps-mode
+         (memq frame (anthe/window-gaps--frames))
+         (window-live-p window)
+         (eq (window-frame window) frame)
+         (>= (length (window-list frame 'nomini)) 2)
+         window)))
+
+(defun anthe/window-edge--shape (id operation rects)
+  (xcb:+request exwm--connection
+      (make-instance 'xcb:shape:Rectangles
+                     :operation operation :destination-kind xcb:shape:SK:Bounding
+                     :ordering xcb:ClipOrdering:Unsorted
+                     :destination-window id :x-offset 0 :y-offset 0
+                     :rectangles (mapcar (pcase-lambda (`(,x1 ,y1 ,x2 ,y2))
+                                           (make-instance 'xcb:RECTANGLE :x x1 :y y1
+                                                          :width (- x2 x1) :height (- y2 y1)))
+                                         rects))))
+
+(defun anthe/window-edge--ring (layer frame rect inner outer)
+  "Show LAYER as a ring around RECT (X1 Y1 X2 Y2, in FRAME's pixels), from
+INNER to OUTER pixels out of it, rounded as the windows."
+  (pcase-let* ((`(,frame-x ,frame-y . ,_) (frame-edges frame 'native-edges))
+               (`(,x1 ,y1 ,x2 ,y2) rect)
+               (width (+ (- x2 x1) (* 2 outer)))
+               (height (+ (- y2 y1) (* 2 outer)))
+               (geometry (list (+ frame-x x1 (- outer)) (+ frame-y y1 (- outer)) width height))
+               (entry (assq layer anthe/window-edge--layers)))
+    ;; picom glides a window moved, whatever its rules say: a new one in the
+    ;; new place shows there at once
+    (when (and entry (not anthe/window-edge-glide) (not (equal geometry (cddr entry))))
+      (anthe/window-edge--destroy layer)
+      (setq entry nil))
+    (unless entry
+      (setq entry (cons layer (cons (anthe/window-edge--create layer) nil)))
+      (push entry anthe/window-edge--layers))
+    (let ((id (cadr entry)))
+      (setcdr (cdr entry) geometry)
+      (xcb:+request exwm--connection
+          (make-instance 'xcb:ConfigureWindow
+                         :window id
+                         :value-mask (logior xcb:ConfigWindow:X xcb:ConfigWindow:Y
+                                             xcb:ConfigWindow:Width xcb:ConfigWindow:Height
+                                             xcb:ConfigWindow:Sibling xcb:ConfigWindow:StackMode)
+                         :x (nth 0 geometry) :y (nth 1 geometry) :width width :height height
+                         :sibling (frame-parameter frame 'exwm-container)
+                         :stack-mode xcb:StackMode:Above))
+      (anthe/window-edge--shape id xcb:shape:SO:Set
+                                (anthe/window-gaps--round 0 0 width height
+                                                          (+ anthe/window-radius outer)))
+      (anthe/window-edge--shape id xcb:shape:SO:Subtract
+                                (anthe/window-gaps--round (- outer inner) (- outer inner)
+                                                          (- width (- outer inner))
+                                                          (- height (- outer inner))
+                                                          (+ anthe/window-radius inner)))
+      (xcb:+request exwm--connection (make-instance 'xcb:MapWindow :window id)))))
+
+(defun anthe/window-edge--draw ()
+  "Put the edge around the window to edge, or hide it."
+  (when (bound-and-true-p exwm--connection)
+    (let ((window (anthe/window-edge--window)))
+      (if (not window)
+          (dolist (entry anthe/window-edge--layers)
+            (xcb:+request exwm--connection (make-instance 'xcb:UnmapWindow :window (cadr entry))))
+        (pcase-let* ((frame (window-frame window))
+                     (`(,left ,top ,right ,bottom) (window-pixel-edges window))
+                     (`(,margin-left . ,margin-right) (anthe/window-gaps--margins window))
+                     (edge anthe/window-edge-width)
+                     ;; The window as kept (`anthe/window-gaps--rectangles')
+                     (rect (list (+ left margin-left) top
+                                 (- right (window-right-divider-width window) margin-right)
+                                 (- bottom (window-bottom-divider-width window)))))
+          (anthe/window-edge--ring 'edge frame rect 0 edge)
+          (if anthe/window-edge-glow
+              (anthe/window-edge--ring 'glow frame rect edge (+ edge (car anthe/window-edge-glow)))
+            (anthe/window-edge--destroy 'glow))))
+      (xcb:flush exwm--connection))))
+
+(defun anthe/window-edge--selected (&rest _)
+  "Edge the window selected, once this command's changes are done."
+  (unless (window-minibuffer-p)
+    (setq anthe/window-edge--last (selected-window)))
+  (anthe/window-gaps--update))
+
+(defun anthe/window-edge-refresh (&rest _)
+  "Make the edge again, in its colour, glow and width now set."
+  (interactive)
+  (when (bound-and-true-p exwm--connection)
+    (anthe/window-edge--destroy)
+    (anthe/window-edge--draw)))
+
+(add-hook 'window-selection-change-functions #'anthe/window-edge--selected)
+(add-hook 'doom-load-theme-hook #'anthe/window-edge-refresh)
+(with-eval-after-load 'exwm-workspace
+  (add-hook 'exwm-workspace-switch-hook #'anthe/window-edge--selected))
 
 (provide 'anthe-windows)
 ;;; anthe-windows.el ends here
