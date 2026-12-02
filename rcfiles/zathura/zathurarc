@@ -16,6 +16,9 @@ set zoom-center true
 # A page change (J and K, C-j and C-k in Emacs) shows the whole page, centred;
 # C-d and C-u scroll half the window, not to the next page's edge
 set vertical-center true
+# C-e and C-y scroll a step, as evil's a line
+map <C-e> scroll down
+map <C-y> scroll up
 
 # Link hints (f), as qutebrowser's: letters in a small orange box at each link's
 # start, followed once typed.  Settings of a patch (link-hints.patch), with the

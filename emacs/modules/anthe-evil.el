@@ -30,7 +30,27 @@
 ;; (define-key evil-normal-state-map "j" 'evil-next-visual-line)
 ;; (define-key evil-normal-state-map "k" 'evil-previous-visual-line)
 
+;; In a terminal (UBELIX's Emacs, in tmux, in the laptop's vterm), the
+;; cursor's shape follows evil's states too: box, bar or underline, told
+;; to the terminal (DECSCUSR), which the laptop's vterm then shows
+;; (anthe-vterm.el)
+(defvar anthe/tty-cursor nil
+  "The cursor last told to the terminal.")
 
+(defun anthe/tty-cursor-h ()
+  "Tell the terminal the cursor's shape, when it changed."
+  (unless (display-graphic-p)
+    (let* ((type (buffer-local-value 'cursor-type (window-buffer)))
+           (code (pcase (if (consp type) (car type) type)
+                   ('bar "\e[6 q") ('hbar "\e[4 q") (_ "\e[2 q"))))
+      (unless (equal code anthe/tty-cursor)
+        (setq anthe/tty-cursor code)
+        (send-string-to-terminal code)))))
+
+(add-hook 'post-command-hook #'anthe/tty-cursor-h)
+;; Back to the terminal's own on leaving
+(add-hook 'kill-emacs-hook
+          (lambda () (unless (display-graphic-p) (send-string-to-terminal "\e[0 q"))))
 
 (provide 'anthe-evil)
 ;;; anthe-evil.el ends here

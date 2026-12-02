@@ -178,8 +178,56 @@ counts the session as active, which allows it."
     (write-region "" nil anthe/notify-bell-off nil 'silent)
     (message "Notification bell off")))
 
+;; Muted, for a meeting: the `muted' rule of rcfiles/dunstrc, the
+;; notifications kept in the history without popping up (the bell in the
+;; top bar shows them, anthe-bar.el)
+(defun anthe/dunst-call (method &rest args)
+  "Call dunst's D-Bus METHOD with ARGS."
+  (apply #'dbus-call-method :session "org.freedesktop.Notifications"
+         "/org/freedesktop/Notifications" "org.dunstproject.cmd0" method args))
+
+(defun anthe/dunst-history ()
+  "The notifications in dunst's history, the latest first, each an alist
+of its fields (\"summary\", \"appname\", \"id\"...) to their value."
+  (mapcar (lambda (n) (mapcar (lambda (field) (cons (car field) (caadr field))) n))
+          (anthe/dunst-call "NotificationListHistory")))
+
+(defvar anthe/notifications-muted-after nil
+  "The last notification's id when they were muted, the later ones came
+while muted.")
+
+(defun anthe/notifications-muted-p ()
+  (seq-some (lambda (rule)
+              (and (equal (caadr (assoc "name" rule)) "muted")
+                   (caadr (assoc "enabled" rule))))
+            (anthe/dunst-call "RuleList")))
+
+(defun anthe/notifications-mute (&optional arg)
+  "Mute the notifications' popups and bell, for a meeting, or show them
+again.  With ARG, mute if positive, else show.  Those that come
+meanwhile are kept: the bell in the top bar lists them."
+  (interactive)
+  (let ((mute (if arg (> (prefix-numeric-value arg) 0) (not (anthe/notifications-muted-p)))))
+    (when mute
+      (setq anthe/notifications-muted-after
+            (or (cdr (assoc "id" (car (anthe/dunst-history)))) 0)))
+    (anthe/dunst-call "RuleEnable" "muted" :int32 (if mute 1 0))
+    (when (fboundp 'anthe-bar--look) (anthe-bar--look))
+    (if mute
+        (message "Notifications muted: they wait under the bell in the top bar")
+      (let ((missed (anthe/notifications-missed)))
+        (message "Notifications shown again%s"
+                 (if missed (format ", %d came meanwhile: under the bell" (length missed)) ""))))))
+
+(defun anthe/notifications-missed ()
+  "The notifications come since they were muted, still in the history."
+  (when anthe/notifications-muted-after
+    (seq-filter (lambda (n) (> (cdr (assoc "id" n)) anthe/notifications-muted-after))
+                (anthe/dunst-history))))
+
 (map! :leader
       (:prefix ("z" . "notifications")
+       :desc "Mute, for a meeting" "m" #'anthe/notifications-mute
        :desc "Bell on or off" "b" #'anthe/notify-bell-toggle
        :desc "Dismiss" "z" (cmd! (anthe/dunstctl "close"))
        :desc "Dismiss all" "a" (cmd! (anthe/dunstctl "close-all"))

@@ -1,7 +1,8 @@
 #!/bin/bash
 # A gentle bell for each notification, run by dunst (rcfiles/dunstrc).
-# Not for low urgency ones, not while off (SPC z b in Emacs), not for apps
-# that ring their own, and once for notifications arriving together.
+# Not for low urgency ones, not while off (SPC z b in Emacs) or muted (the
+# `muted' rule, SPC z m), not for apps that ring their own, and once for
+# notifications arriving together.
 
 off="${XDG_STATE_HOME:-$HOME/.local/state}/notify-bell-off"
 last="${XDG_RUNTIME_DIR:-/tmp}/notify-bell-last"
@@ -13,6 +14,7 @@ own_sound_apps='^(discord|vesktop)$'
 own_sound_sites='^<a href="https://(discord\.com|app\.slack\.com)/'
 
 [ -e "$off" ] && exit 0
+dunstctl rules --json | jq -e '.data[0][] | select(.name.data == "muted") | .enabled.data' >/dev/null && exit 0
 [ "$DUNST_URGENCY" = LOW ] && exit 0
 grep -qiE "$own_sound_apps" <<< "$DUNST_APP_NAME" && exit 0
 [ "$DUNST_APP_NAME" = qutebrowser ] && grep -qE "$own_sound_sites" <<< "$DUNST_BODY" && exit 0

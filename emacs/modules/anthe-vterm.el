@@ -60,6 +60,28 @@
 
 (setq vterm-max-scrollback 10000)
 (setq vterm-kill-buffer-on-exit t)
+
+;; `exit' kills the buffer for good, also when shown in other workspaces
+;; (`anthe/kill-buffer-for-good'): vterm's own vterms, and multi-vterm's,
+;; whose sentinel replaces vterm's
+(defun anthe/vterm-kill-for-good-a (fn &rest args)
+  "Run FN with ARGS, a buffer killed in it killed for good."
+  (let ((kill-buffer-query-functions
+         (remq 'persp-kill-buffer-query-function kill-buffer-query-functions)))
+    (apply fn args)))
+
+(advice-add 'vterm--sentinel :around #'anthe/vterm-kill-for-good-a)
+
+(defun anthe/multi-vterm-sentinel (process event)
+  "Kill PROCESS's buffer for good when the shell has exited."
+  (when (string-match-p "\\(finished\\|exited\\)" event)
+    (anthe/kill-buffer-for-good (process-buffer process))))
+
+(advice-add 'multi-vterm-handle-close :override
+            (lambda ()
+              (when-let ((process (get-buffer-process (current-buffer))))
+                (set-process-sentinel process #'anthe/multi-vterm-sentinel)))
+            '((name . anthe/multi-vterm-handle-close)))
 (setq vterm-toggle-reset-window-configration-after-exit "Do nothing")
 (setq vterm-visual-flash-delay 0.1)
 
@@ -74,44 +96,102 @@
 
 (add-hook 'vterm-mode-hook 'my-vterm-mode-hook)
 
-;; Neovim in a vterm: its keys go to it, not to evil. Neovim tells us when
-;; it starts and exits (nvim/lua/config/autocmds.lua, through vterm's
-;; \e]51;E sequence); meanwhile the buffer is in Emacs state, where every
-;; key, Escape too, goes to the terminal. C-z gives the keys back to evil
-;; (to scroll or copy, say), `i' then types in Neovim again; M-SPC is the
-;; leader meanwhile.
-;; Every key, also those vterm keeps for Emacs (`vterm-keymap-exceptions':
-;; C-u, C-g, C-h, C-l, C-y, C-c, C-x, M-x...): the other side wants them
-;; (evil's scroll, Neovim's windows, its Emacs's C-x and C-g). M-SPC : is
-;; this Emacs's M-x meanwhile.  M-1...M-9 too, the workspaces on the other
-;; side: C-M-1...C-M-9 switch this Emacs's (below), or M-SPC TAB.
-(defvar anthe/vterm-raw-mode-map
-  (let ((map (make-sparse-keymap)))
-    (dolist (key vterm-keymap-exceptions)
-      (define-key map (kbd key) #'vterm--self-insert))
-    (dotimes (i 9)
-      (define-key map (kbd (format "M-%d" (1+ i))) #'vterm--self-insert-meta))
-    map)
-  "The keys `anthe/vterm-raw-mode' sends to the terminal.")
+;; Neovim, or UBELIX (below), in a vterm: every key goes to it, as if the
+;; terminal had the keyboard, but C-z, which gives them back to this Emacs
+;; (to scroll or copy, say) and back to the terminal again. Neovim tells us
+;; when it starts and exits (nvim/lua/config/autocmds.lua, through vterm's
+;; \e]51;E sequence). Every key, before evil's, Doom's leader and EXWM's
+;; (M-1...M-9, M-`, M-x, C-x, C-g, Escape...): only the super keys and the
+;; mouse stay here, the terminal has no use for them. The cursor is the
+;; terminal's meanwhile: its Emacs's or Neovim's box and bar.
+(defvar-local anthe/vterm-passthrough nil
+  "Non-nil while every key of this vterm goes to the terminal.")
 
-(define-minor-mode anthe/vterm-raw-mode
-  "Send to the terminal the keys vterm keeps for Emacs."
-  :keymap anthe/vterm-raw-mode-map)
+(defvar anthe/vterm-passthrough-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [t] #'anthe/vterm-passthrough-send)
+    (define-key map (kbd "C-z") #'anthe/vterm-passthrough-toggle)
+    map)
+  "Every key, sent to the terminal, but C-z.")
+
+(defvar anthe/vterm-passthrough--alist
+  `((anthe/vterm-passthrough . ,anthe/vterm-passthrough-map)))
+
+(defun anthe/vterm-passthrough-send ()
+  "Send the key typed to the terminal, but the mouse's and the super keys."
+  (interactive)
+  (let ((event last-command-event)
+        (keys (vector last-command-event)))
+    (if (or (consp event)
+            (seq-intersection (event-modifiers event) '(super hyper)))
+        (let* ((anthe/vterm-passthrough nil)
+               (command (key-binding keys t)))
+          (when (commandp command)
+            (setq this-command command)
+            (call-interactively command nil keys)))
+      ;; vterm's own way to send it (RET, TAB, DEL...), else as typed
+      (let ((command (lookup-key vterm-mode-map keys)))
+        (if (and (symbolp command)
+                 (string-prefix-p "vterm-send-" (symbol-name command)))
+            (funcall command)
+          (vterm--self-insert))))))
+
+(defvar-local anthe/vterm-cursor 'box
+  "The cursor the terminal asked for, its Emacs's or Neovim's.")
+
+(defvar anthe/vterm--evil-cursor nil
+  "Non-nil while evil sets the cursor.")
+
+(defun anthe/vterm-cursor-watch (_symbol value operation where)
+  "Keep the cursor the terminal asks for (vterm sets `cursor-type')."
+  (when (and (eq operation 'set) (bufferp where) (not anthe/vterm--evil-cursor)
+             (eq (buffer-local-value 'major-mode where) 'vterm-mode))
+    (with-current-buffer where (setq anthe/vterm-cursor value))))
+
+(add-variable-watcher 'cursor-type #'anthe/vterm-cursor-watch)
+
+(defun anthe/vterm-evil-cursor-a (fn &rest args)
+  "Evil's cursor, but the terminal's in a vterm whose keys go to it."
+  (let ((anthe/vterm--evil-cursor t))
+    (if (buffer-local-value 'anthe/vterm-passthrough (or (nth 1 args) (current-buffer)))
+        (with-current-buffer (or (nth 1 args) (current-buffer))
+          ;; The normal colour, not Emacs state's
+          (when (functionp evil-default-cursor) (funcall evil-default-cursor))
+          (setq cursor-type anthe/vterm-cursor))
+      (apply fn args))))
+
+(advice-add 'evil-refresh-cursor :around #'anthe/vterm-evil-cursor-a)
+
+(defun anthe/vterm-passthrough-toggle (&optional arg)
+  "Give every key to the terminal, or back to this Emacs.  With ARG, give
+them to the terminal if positive."
+  (interactive)
+  (let ((on (if arg (> (prefix-numeric-value arg) 0) (not anthe/vterm-passthrough))))
+    (setq anthe/vterm-passthrough on)
+    (when on
+      ;; Before evil's and Doom's maps, added later
+      (setq emulation-mode-map-alists
+            (cons 'anthe/vterm-passthrough--alist
+                  (delq 'anthe/vterm-passthrough--alist emulation-mode-map-alists))))
+    (when (bound-and-true-p evil-local-mode)
+      (if on (evil-emacs-state) (evil-normal-state)))
+    (evil-refresh-cursor)
+    (force-mode-line-update)
+    (message (if on "Keys to the terminal (C-z: to Emacs)" "Keys to Emacs (C-z: to the terminal)"))))
 
 (defun anthe/vterm-raw (on)
-  "Send every key to the terminal when ON is \"on\", give them back to evil else."
-  (anthe/vterm-raw-mode (if (equal on "on") 1 -1))
-  (when (bound-and-true-p evil-local-mode)
-    (if (equal on "on")
-        (evil-emacs-state)
-      (evil-insert-state))))
+  "Give every key to the terminal when ON is \"on\", back to evil, inserting,
+else."
+  (anthe/vterm-passthrough-toggle (if (equal on "on") 1 -1))
+  (when (and (not (equal on "on")) (bound-and-true-p evil-local-mode))
+    (evil-insert-state)))
 
 (add-to-list 'vterm-eval-cmds '("anthe/vterm-raw" anthe/vterm-raw))
 
 ;; UBELIX's tmux session (bin/hpc-session, on the hpc branch) in a vterm:
 ;; when it attaches, it tells us as Neovim does. The buffer is then UBELIX,
-;; in Emacs state: every key goes there, to its Emacs or Neovim. M-SPC is
-;; the leader meanwhile, C-z gives the keys back to evil. Detached, or the
+;; every key goes there, to its Emacs or Neovim, C-z gives them back to
+;; this Emacs and to UBELIX again. Detached, or the
 ;; connection lost (`hpc' on the laptop says so), evil has them again.
 (defvar-local anthe/vterm-hpc-attached nil
   "Non-nil while this vterm shows UBELIX's tmux session.")
@@ -162,6 +242,11 @@ attached again if left (`hpc', bash/.bash_functions)."
 
 (evil-define-key '(normal visual motion) vterm-mode-map
   (kbd "C-b") #'anthe/vterm-tmux-prefix)
+
+;; C-z, from normal state, gives the keys to the terminal again: UBELIX's
+;; or Neovim's, or any vterm's (insert state's C-z still goes to its shell)
+(evil-define-key '(normal visual motion) vterm-mode-map
+  (kbd "C-z") #'anthe/vterm-passthrough-toggle)
 
 (defun multi-vterm-execute-region-or-current-line ()
   "Insert text of current line in multi-vterm and execute."
@@ -266,7 +351,7 @@ DIRECTION should be 1 for next, -1 for previous."
 (define-key vterm-mode-map (kbd "M-3") '+workspace/switch-to-2)
 (define-key vterm-mode-map (kbd "M-4") '+workspace/switch-to-3)
 (define-key vterm-mode-map (kbd "M-5") '+workspace/switch-to-4)
-;; Also while UBELIX or Neovim takes M-1...M-9 (`anthe/vterm-raw-mode')
+;; Also while UBELIX or Neovim takes M-1...M-9, after C-z
 (dotimes (i 9)
   (define-key vterm-mode-map (kbd (format "C-M-%d" (1+ i)))
               (intern (format "+workspace/switch-to-%d" i))))

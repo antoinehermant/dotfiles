@@ -10,7 +10,11 @@
 ;;  `anthe-week' shows it in its own buffer (SPC o a w): ] and [ the next
 ;;  and previous week, . this week, RET (or a click) on an event opens it,
 ;;  g reads the calendar again, S syncs it with the server first.
-;;  + or a click on an empty time adds an event there (khalel's capture).
+;;  + or a click on an empty time adds an event there; e on an event changes
+;;  it (its title, time, place, reminders and description, in a buffer like
+;;  khalel's capture), t only its time, in the calendar.
+;;  C-j and C-k go to the next and previous event of the day, C-l and C-h
+;;  (or TAB and S-TAB) to the next and previous day.
 ;;  s or / searches an event, the week showing as it's chosen.
 ;;
 ;;  Each event is notified (dunst) as its reminders say, read from the .ics
@@ -92,7 +96,11 @@ a colour like \"#82aaff\".  Other calendars take `violet'.")
                                     (unless (equal text "") text))
                      :organizer (let ((who (funcall field "^- Organizer: *\\(.*\\)$")))
                                   (unless (equal who "") who))
-                     :id id :alarms (and id alarms (gethash id alarms))
+                     :id id
+                     :alarms (and id alarms
+                                  ;; An occurrence changed alone has its own
+                                  (let ((own (gethash (anthe-week--alarm-key id start all-day) alarms 'none)))
+                                    (if (eq own 'none) (gethash id alarms) own)))
                      :first (time-to-days start) :last (time-to-days stop)
                      :from (funcall minutes start)
                      ;; An event ending another day ends at midnight here, unless
@@ -132,27 +140,52 @@ or nil (a time, or relative to the end)."
                       (/ (string-to-number (or (match-string 6 trigger) "0")) 60))))
       (if (equal (match-string 1 trigger) "-") minutes (- minutes)))))
 
+(defun anthe-week--ics-start (line)
+  "The start of a DTSTART LINE as `anthe-week--alarm-key' writes it: local
+time (a zone taken as here), or a date."
+  (when (string-match ":\\([0-9]\\{8\\}\\)\\(T[0-9]\\{4\\}\\)?[0-9]*\\(Z\\)?" line)
+    (cond ((not (match-string 2 line)) (match-string 1 line))
+          ((match-string 3 line)
+           (format-time-string "%Y%m%dT%H%M"
+                               (encode-time (iso8601-parse (substring line (1+ (string-search ":" line)))))))
+          (t (concat (match-string 1 line) (match-string 2 line))))))
+
+(defun anthe-week--alarm-key (uid start all-day)
+  "The key of an occurrence changed alone, the event UID's at START."
+  (concat uid " " (format-time-string (if all-day "%Y%m%d" "%Y%m%dT%H%M") start)))
+
 (defun anthe-week--alarms ()
   "The reminders of the events in khal's calendars: a table from their UID
-to the minutes before their start."
+to the minutes before their start; an occurrence changed alone (a
+RECURRENCE-ID) its own, from \"UID START\" (`anthe-week--alarm-key')."
   (let ((alarms (make-hash-table :test #'equal)))
     (dolist (directory (anthe-week--calendar-directories))
       (dolist (file (directory-files directory t "\\.ics\\'"))
         (with-temp-buffer
           (insert-file-contents file)
-          ;; The first event's, a repeating event's
-          (when (re-search-forward "^UID:\\(.+?\\)\r?$" nil t)
-            (let ((uid (match-string 1)) minutes)
-              (goto-char (point-min))
-              (while (re-search-forward "^BEGIN:VALARM" nil t)
-                (let ((end (save-excursion (re-search-forward "^END:VALARM" nil 'move) (point))))
-                  (when-let* (((not (save-excursion (re-search-forward "^ACTION:NONE" end t))))
-                              ((re-search-forward "^TRIGGER[^\r\n]*" end t))
+          (while (re-search-forward "^BEGIN:VEVENT" nil t)
+            (let ((end (save-excursion (re-search-forward "^END:VEVENT" nil 'move) (point)))
+                  uid start override minutes)
+              ;; Its own lines, not its reminders'
+              (save-excursion
+                (while (re-search-forward "^\\(UID\\|DTSTART\\|RECURRENCE-ID\\|BEGIN:VALARM\\)\\([^\r\n]*\\)" end t)
+                  (pcase (match-string 1)
+                    ("UID" (setq uid (string-remove-prefix ":" (match-string 2))))
+                    ("DTSTART" (setq start (anthe-week--ics-start (match-string 0))))
+                    ("RECURRENCE-ID" (setq override t))
+                    (_ (re-search-forward "^END:VALARM" end 'move)))))
+              (while (re-search-forward "^BEGIN:VALARM" end t)
+                (let ((alarm-end (save-excursion (re-search-forward "^END:VALARM" end 'move) (point))))
+                  (when-let* (((not (save-excursion (re-search-forward "^ACTION:NONE" alarm-end t))))
+                              ((re-search-forward "^TRIGGER[^\r\n]*" alarm-end t))
                               (m (anthe-week--trigger-minutes (match-string 0))))
                     (push m minutes))
-                  (goto-char end)))
-              (when minutes
-                (puthash uid (sort (delete-dups minutes)) alarms)))))))
+                  (goto-char alarm-end)))
+              (let ((key (if override (concat uid " " start) uid)))
+                (when (and uid (or override (not (gethash key alarms))))
+                  ;; An occurrence without reminders has none, not the others'
+                  (puthash key (sort (delete-dups minutes) #'<) alarms)))
+              (goto-char end))))))
     alarms))
 
 (defun anthe-week--events (first last)
@@ -207,35 +240,295 @@ of the month without one, show its week."
 
 (defvar anthe-week-event-map
   (define-keymap "RET" #'anthe-week-visit "<return>" #'anthe-week-visit
-                 "<mouse-1>" #'anthe-week-visit)
+                 "<mouse-1>" #'anthe-week-visit "e" #'anthe-week-edit "t" #'anthe-week-edit-time)
   "The keys on an event, here and on the dashboard.")
 
-;;; Adding an event
+;;; Adding or changing an event
+
+;; An event opens in a buffer like khalel's capture: the title, the time,
+;; the calendar, the place, the reminders (NOTIF: minutes before, 1h, 1d
+;; too) and the description below, all to change; C-c . on the time shows
+;; the calendar.  C-c C-c writes it to its .ics file (bin/calendar-event,
+;; with khal's Python and its icalendar: the rest of the event kept), then
+;; imports the calendars and syncs them.  A repeating event: this occurrence
+;; alone (as a phone does, the description of one seminar) or all of them.
+
+(defvar anthe-week-event-script (expand-file-name "~/.dotfiles/bin/calendar-event")
+  "The script reading and writing the events in khal's calendars.")
+
+(defun anthe-week--calendars ()
+  "khal's calendars: (NAME . DIRECTORY)."
+  (when (file-readable-p anthe-week-khal-config)
+    (with-temp-buffer
+      (insert-file-contents anthe-week-khal-config)
+      (let (calendars)
+        (while (re-search-forward "^[ \t]*\\[\\[\\(.+?\\)\\]\\]" nil t)
+          (let ((name (match-string 1)))
+            (when (re-search-forward "^[ \t]*path *= *\\(.+?\\)[ \t]*$" nil t)
+              (push (cons name (expand-file-name (match-string 1))) calendars))))
+        (nreverse calendars)))))
+
+(defun anthe-week--python ()
+  "khal's Python, which has icalendar: the one of khal's script."
+  (or (when-let* ((khal (executable-find "khal")))
+        (with-temp-buffer
+          (insert-file-contents khal nil 0 300)
+          (when (looking-at "#!\\(/\\S-+python\\S-*\\)") (match-string 1))))
+      "python3"))
+
+(defun anthe-week--script (command request)
+  "Run the event script's COMMAND with REQUEST, an alist; its answer, an alist."
+  (with-temp-buffer
+    (insert (json-encode request))
+    (let ((status (call-process-region (point-min) (point-max) (anthe-week--python) t t nil
+                                       anthe-week-event-script command)))
+      (unless (eql status 0)
+        (error "calendar-event %s: %s" command (string-trim (buffer-string))))
+      (goto-char (point-min))
+      (json-parse-buffer :object-type 'alist :array-type 'list :null-object nil :false-object nil))))
+
+(defun anthe-week--iso (time all-day)
+  (format-time-string (if all-day "%Y-%m-%d" "%Y-%m-%dT%H:%M") time))
+
+(defun anthe-week--from-iso (text)
+  (encode-time (iso8601-parse (if (string-search "T" text) text (concat text "T00:00")))))
+
+(defun anthe-week--stamp (start end all-day)
+  "An Org timestamp from START to END; all day: END the day after the last."
+  (if all-day
+      (let ((last (time-subtract end 86400)))
+        (if (<= (time-to-days last) (time-to-days start))
+            (format-time-string "<%Y-%m-%d %a>" start)
+          (concat (format-time-string "<%Y-%m-%d %a>" start) "--" (format-time-string "<%Y-%m-%d %a>" last))))
+    (if (= (time-to-days start) (time-to-days end))
+        (concat (format-time-string "<%Y-%m-%d %a %H:%M" start) (format-time-string "-%H:%M>" end))
+      (concat (format-time-string "<%Y-%m-%d %a %H:%M>" start) "--" (format-time-string "<%Y-%m-%d %a %H:%M>" end)))))
+
+(defun anthe-week--minutes-text (minutes)
+  (mapconcat #'number-to-string minutes " "))
+
+(defun anthe-week--parse-minutes (text)
+  "The minutes in TEXT, like \"60 15\" or \"1h 10m 1d\"."
+  (let ((text (downcase (or text ""))) minutes (start 0))
+    (while (string-match "\\([0-9]+\\)[ \t]*\\([mhdw]?\\)" text start)
+      (push (* (string-to-number (match-string 1 text))
+               (pcase (match-string 2 text) ("h" 60) ("d" 1440) ("w" 10080) (_ 1)))
+            minutes)
+      (setq start (match-end 0)))
+    (sort (delete-dups minutes) #'>)))
+
+(defvar-local anthe-week-edit--request nil
+  "What the event buffer changes: an alist, its uid and occurrence, or new.")
+
+(defvar anthe-week-edit-mode-map
+  (define-keymap "C-c C-c" #'anthe-week-edit-save "C-c C-k" #'anthe-week-edit-cancel))
+
+(define-minor-mode anthe-week-edit-mode
+  "An event, to change: C-c C-c saves it, C-c C-k leaves it."
+  :keymap anthe-week-edit-mode-map
+  (setq-local header-line-format
+              (substitute-command-keys
+               "\\<anthe-week-edit-mode-map>Event: \\[anthe-week-edit-save] save, \\[anthe-week-edit-cancel] cancel, C-c . on the time: the calendar.  NOTIF: minutes before (1h, 1d too)")))
+
+(defun anthe-week--edit-buffer (title start end all-day calendar location alarms description request)
+  "The event buffer, with these fields, for REQUEST."
+  (let ((buffer (generate-new-buffer (format "*Event: %s*" (if (string-empty-p title) "new" title)))))
+    (with-current-buffer buffer
+      (org-mode)
+      (insert "* " title "\n"
+              "SCHEDULED: " (anthe-week--stamp start end all-day) "\n"
+              ":PROPERTIES:\n"
+              ":CALENDAR: " (or calendar "") "\n"
+              ":LOCATION: " (or location "") "\n"
+              ":NOTIF: " (anthe-week--minutes-text alarms) "\n"
+              ":END:\n"
+              (or description ""))
+      (unless (bolp) (insert "\n"))
+      (setq anthe-week-edit--request request)
+      (anthe-week-edit-mode 1)
+      (set-buffer-modified-p nil)
+      (goto-char (point-min))
+      (end-of-line))
+    (pop-to-buffer buffer)
+    (when (bound-and-true-p evil-local-mode)
+      (if (string-empty-p title) (evil-insert-state) (evil-normal-state)))))
+
+(defun anthe-week--edit-fields ()
+  "The event buffer's fields: an alist as the script takes them."
+  (save-excursion
+    (goto-char (point-min))
+    (unless (org-at-heading-p) (outline-next-heading))
+    (let* ((title (string-trim (substring-no-properties (org-get-heading t t t t))))
+           (timestamp (save-excursion
+                        (unless (re-search-forward "SCHEDULED: *" nil t)
+                          (user-error "No SCHEDULED time"))
+                        (or (org-element-timestamp-parser) (user-error "No time after SCHEDULED"))))
+           (all-day (null (org-element-property :hour-start timestamp)))
+           (time (lambda (which)
+                   (let ((get (lambda (field) (org-element-property (intern (format ":%s-%s" field which)) timestamp))))
+                     (encode-time (list 0 (or (funcall get "minute") 0) (or (funcall get "hour") 0)
+                                        (funcall get "day") (funcall get "month") (funcall get "year") nil -1 nil)))))
+           (start (funcall time "start"))
+           (end (funcall time "end"))
+           (end (cond (all-day (time-add end 86400))
+                      ;; No end: an hour
+                      ((time-equal-p start end) (time-add start 3600))
+                      (t end)))
+           (description (progn (re-search-forward "^[ \t]*:END:[ \t]*\n" nil t)
+                               (string-trim (buffer-substring-no-properties (point) (point-max))))))
+      (when (string-empty-p title) (user-error "The event has no title"))
+      `((summary . ,title)
+        (location . ,(string-trim (or (org-entry-get (point-min) "LOCATION") "")))
+        (description . ,description)
+        (new_start . ,(anthe-week--iso start all-day))
+        (new_end . ,(anthe-week--iso end all-day))
+        (alarms . ,(or (anthe-week--parse-minutes (org-entry-get (point-min) "NOTIF")) []))
+        (calendar . ,(string-trim (or (org-entry-get (point-min) "CALENDAR") "")))))))
+
+(defun anthe-week--scope (request)
+  "For a repeating event, this occurrence alone or all of them."
+  (if (not (alist-get 'recurring request))
+      "this"
+    (pcase (car (read-multiple-choice "A repeating event: change"
+                                      '((?t "this one" "this occurrence alone")
+                                        (?a "all" "every occurrence"))))
+      (?t "this") (?a "all"))))
+
+(defun anthe-week--write (request fields)
+  "Write FIELDS for REQUEST: change the event, or add it; then import the
+calendars, and sync them."
+  (let ((calendars (anthe-week--calendars)))
+    (if (alist-get 'new request)
+        (let ((directory (or (cdr (assoc (alist-get 'calendar fields) calendars))
+                             (user-error "No calendar %S (khal's: %s)" (alist-get 'calendar fields)
+                                         (mapconcat #'car calendars ", ")))))
+          (anthe-week--script "new" `((dir . ,directory) ,@fields)))
+      (anthe-week--script "set" `((dirs . ,(vconcat (mapcar #'cdr calendars)))
+                                  (uid . ,(alist-get 'uid request))
+                                  (start . ,(alist-get 'start request))
+                                  (scope . ,(anthe-week--scope request))
+                                  ,@fields))))
+  (require 'khalel)
+  (let ((inhibit-message t)) (save-window-excursion (khalel-import-events)))
+  (setq anthe-week--cache nil)
+  (anthe-week--file-changed nil)
+  ;; To the server; imported again if it brought changes
+  (anthe-week-sync))
+
+(defun anthe-week-edit-save ()
+  "Save the event, to the calendar and the server."
+  (interactive)
+  (let ((request anthe-week-edit--request)
+        (fields (anthe-week--edit-fields)))
+    (anthe-week--write request fields)
+    (set-buffer-modified-p nil)
+    (quit-window t)
+    (message "Event %s: %s" (if (alist-get 'new request) "added" "saved") (alist-get 'summary fields))))
+
+(defun anthe-week-edit-cancel ()
+  "Leave the event as it was."
+  (interactive)
+  (when (or (not (buffer-modified-p)) (y-or-n-p "Leave the changes? "))
+    (set-buffer-modified-p nil)
+    (quit-window t)))
+
+(defun anthe-week--event-at (&optional event)
+  "The event at point, or of the click EVENT."
+  (when (mouse-event-p event) (posn-set-point (event-start event)))
+  (or (get-text-property (point) 'anthe-week-event)
+      (user-error "No event here")))
+
+(defun anthe-week--fetch (e)
+  "Event E as it is in its .ics file: the script's answer, with its request."
+  (let* ((start (anthe-week--iso (anthe-week-event-start e) (anthe-week-event-all-day e)))
+         (fields (anthe-week--script "get" `((dirs . ,(vconcat (mapcar #'cdr (anthe-week--calendars))))
+                                             (uid . ,(or (anthe-week-event-id e) (user-error "The event has no ID")))
+                                             (start . ,start)))))
+    (cons `((uid . ,(anthe-week-event-id e)) (start . ,start)
+            (recurring . ,(alist-get 'recurring fields)))
+          fields)))
+
+(defun anthe-week-edit (&optional event)
+  "Change the event at point, or of the click EVENT, in a buffer like the
+capture's: its title, time, place, reminders and description."
+  (interactive (list last-nonmenu-event))
+  (anthe-week--edit-event (anthe-week--event-at event)))
+
+(defun anthe-week--edit-event (e)
+  "Change event E in the event buffer."
+  (let* ((fetched (anthe-week--fetch e))
+         (fields (cdr fetched))
+         (all-day (not (string-search "T" (alist-get 'start fields)))))
+    (anthe-week--edit-buffer (alist-get 'summary fields)
+                             (anthe-week--from-iso (alist-get 'start fields))
+                             (anthe-week--from-iso (alist-get 'end fields))
+                             all-day (anthe-week-event-calendar e) (alist-get 'location fields)
+                             (alist-get 'alarms fields) (alist-get 'description fields)
+                             (car fetched))))
+
+;; Set by `org-read-date', dynamic here too
+(defvar org-time-was-given)
+(defvar org-end-time-was-given)
+
+(defun anthe-week-edit-time (&optional event)
+  "Change the time of the event at point, or of the click EVENT, in the
+calendar: its length kept, unless a range is typed (16:00-17:30)."
+  (interactive (list last-nonmenu-event))
+  (let* ((e (anthe-week--event-at event))
+         (fetched (anthe-week--fetch e))
+         (fields (cdr fetched))
+         (start (anthe-week--from-iso (alist-get 'start fields)))
+         (end (anthe-week--from-iso (alist-get 'end fields)))
+         (org-end-time-was-given nil)
+         (org-time-was-given nil)
+         (new (org-read-date (not (anthe-week-event-all-day e)) t nil
+                             (format "%s, from: " (alist-get 'summary fields)) start))
+         (all-day (not org-time-was-given))
+         (new-end (cond (org-end-time-was-given
+                         (pcase-let ((`(,h ,m) (mapcar #'string-to-number (split-string org-end-time-was-given ":"))))
+                           (encode-time (append (list 0 m h) (seq-drop (decode-time new) 3)))))
+                        ((eq all-day (anthe-week-event-all-day e)) (time-add new (time-subtract end start)))
+                        (all-day (time-add new 86400))
+                        (t (time-add new 3600)))))
+    (when all-day (setq new (anthe-week--from-iso (format-time-string "%Y-%m-%d" new))))
+    (anthe-week--write (car fetched)
+                       `((summary . ,(alist-get 'summary fields))
+                         (location . ,(alist-get 'location fields))
+                         (description . ,(alist-get 'description fields))
+                         (new_start . ,(anthe-week--iso new all-day))
+                         (new_end . ,(anthe-week--iso new-end all-day))
+                         (alarms . ,(or (alist-get 'alarms fields) []))))
+    (message "%s: %s" (alist-get 'summary fields) (anthe-week--stamp new new-end all-day))))
+
+;; The "Edit this event" link of the imported events: here too
+(defun anthe-week-edit-entry ()
+  "Change the imported event at point, in calendar.org."
+  (interactive)
+  (let* ((file (expand-file-name (buffer-file-name (buffer-base-buffer))))
+         (pos (save-excursion (org-back-to-heading t) (point)))
+         (e (seq-find (lambda (e) (and (equal (expand-file-name (anthe-week-event-file e)) file)
+                                       (= (anthe-week-event-pos e) pos)))
+                      (anthe-week--events most-negative-fixnum most-positive-fixnum))))
+    (unless e (user-error "Not an imported event"))
+    (anthe-week--edit-event e)))
+
+(with-eval-after-load 'khalel
+  (advice-add 'khalel-edit-calendar-event :override #'anthe-week-edit-entry))
 
 (defun anthe-week-add-event (&optional event)
-  "Add an event to the calendar with khalel, at the time at point or of the
-click EVENT, for an hour (all day from the days or the all-day rows).
-The capture buffer has the time, to change; C-c C-c sends it to the server."
+  "Add an event at the time at point or of the click EVENT, for an hour (all
+day from the days or the all-day rows), in the event buffer: its title, the
+time to change, the calendar, place, reminders and description."
   (interactive (list last-nonmenu-event))
   (when (mouse-event-p event) (posn-set-point (event-start event)))
   (pcase-let* ((`(,day . ,minutes) (or (get-text-property (point) 'anthe-week-slot)
                                        (user-error "Not on a day of the calendar")))
-               (date (anthe-week--date day "%Y-%m-%d %a"))
-               (stamp (if minutes
-                          (format "<%s %02d:%02d-%02d:%02d>" date (/ minutes 60) (% minutes 60)
-                                  (min 23 (1+ (/ minutes 60))) (% minutes 60))
-                        (format "<%s>" date))))
+               (date (anthe-week--from-iso (anthe-week--date day "%Y-%m-%d")))
+               (start (if minutes (time-add date (* 60 minutes)) date))
+               (end (time-add start (if minutes 3600 86400))))
     (require 'khalel)
-    (require 'org-capture)
-    (let* ((template (or (assoc khalel-capture-key org-capture-templates)
-                         (user-error "No khalel capture template")))
-           ;; khalel's template asks the time (%^T): it is the one clicked
-           (org-capture-templates
-            (cons (append (seq-take template 4)
-                          (list (string-replace "%^T" stamp (nth 4 template)))
-                          (nthcdr 5 template))
-                  (remove template org-capture-templates))))
-      (org-capture nil khalel-capture-key))))
+    (anthe-week--edit-buffer "" start end (null minutes) khalel-default-calendar "" '(10) nil
+                             '((new . t)))))
 
 (defvar anthe-week-slot-map
   (define-keymap "<mouse-1>" #'anthe-week-add-event)
@@ -317,6 +610,10 @@ this week, its title without its time."
 command while point is on it, but not over what a command said."
   (when-let* ((event (get-text-property (point) 'anthe-week-event))
               (description (get-text-property (point) 'help-echo)))
+    ;; The description's first lines only, the echo area small
+    (let ((lines (split-string description "\n")))
+      (when (> (length lines) 8)
+        (setq description (concat (string-join (seq-take lines 8) "\n") " …"))))
     (when (or (null (current-message)) (equal (current-message) description))
       (let ((message-log-max nil))
         (message "%s" description)))))
@@ -336,7 +633,9 @@ command while point is on it, but not over what a command said."
           (when (anthe-week-event-location event)
             (concat "\n" (anthe-week-event-location event)))
           (when (anthe-week-event-calendar event)
-            (concat "\nCalendar: " (anthe-week-event-calendar event)))))
+            (concat "\nCalendar: " (anthe-week-event-calendar event)))
+          (when (anthe-week-event-description event)
+            (concat "\n\n" (anthe-week-event-description event)))))
 
 (defvar anthe-week-compact-margin 1
   "Hours shown before the first event and after the last, when compact.")
@@ -627,8 +926,8 @@ as many as fit, and how many more.  Each cell has its day, as
                           'face 'shadow))
             "\n"
             (propertize (if (eq anthe-week--view 'month)
-                            "[ previous   ] next   . this month   w week   s search   RET open (a day: its week)   + add an event   gr refresh   S sync\n\n"
-                          "[ previous   ] next   . this week   m month   s search   RET open   + or a click: add an event   gr refresh   S sync\n\n")
+                            "[ previous   ] next   . this month   w week   s search   RET open (a day: its week)   e edit   t time   + add   C-j/C-k events   C-l/C-h or TAB days   gr refresh   S sync\n\n"
+                          "[ previous   ] next   . this week   m month   s search   RET open   e edit   t time   + or a click: add   C-j/C-k events   C-l/C-h or TAB days   gr refresh   S sync\n\n")
                         'face 'shadow))
     (if (eq anthe-week--view 'month)
         ;; The title's line is taller
@@ -656,8 +955,9 @@ as many as fit, and how many more.  Each cell has its day, as
         buffer-read-only t)
   (add-hook 'window-size-change-functions #'anthe-week--resized nil t)
   (add-hook 'post-command-hook #'anthe-week--echo-event nil t)
-  ;; Its s and S would hide the keys here
+  ;; Its s and S, and its t, would hide the keys here
   (when (fboundp 'evil-snipe-local-mode) (evil-snipe-local-mode -1))
+  (when (fboundp 'evil-snipe-override-local-mode) (evil-snipe-override-local-mode -1))
   (unless anthe-week--watches
     (setq anthe-week--watches
           (delq nil (mapcar (lambda (file)
@@ -775,17 +1075,112 @@ with whether the events were imported."
 (define-keymap :keymap anthe-week-mode-map
   "]" #'anthe-week-next "[" #'anthe-week-previous "." #'anthe-week-today
   "g" #'anthe-week-refresh "S" #'anthe-week-sync "RET" #'anthe-week-visit
-  "+" #'anthe-week-add-event "m" #'anthe-month "w" #'anthe-week)
+  "+" #'anthe-week-add-event "m" #'anthe-month "w" #'anthe-week
+  "e" #'anthe-week-edit "t" #'anthe-week-edit-time
+  "C-j" #'anthe-week-next-event "C-k" #'anthe-week-previous-event
+  "C-l" #'anthe-week-next-day "C-h" #'anthe-week-previous-day
+  "TAB" #'anthe-week-next-day "<backtab>" #'anthe-week-previous-day)
 
 (with-eval-after-load 'evil
   (evil-set-initial-state 'anthe-week-mode 'motion)
   (evil-define-key* 'motion anthe-week-mode-map
     "]" #'anthe-week-next "[" #'anthe-week-previous "." #'anthe-week-today
     "gr" #'anthe-week-refresh "S" #'anthe-week-sync "+" #'anthe-week-add-event
-    (kbd "RET") #'anthe-week-visit "q" #'quit-window "m" #'anthe-month "w" #'anthe-week))
+    (kbd "RET") #'anthe-week-visit "q" #'quit-window "m" #'anthe-month "w" #'anthe-week
+    "e" #'anthe-week-edit "t" #'anthe-week-edit-time
+    (kbd "C-j") #'anthe-week-next-event (kbd "C-k") #'anthe-week-previous-event
+    (kbd "C-l") #'anthe-week-next-day (kbd "C-h") #'anthe-week-previous-day
+    (kbd "TAB") #'anthe-week-next-day (kbd "<backtab>") #'anthe-week-previous-day))
 
 (map! :leader :desc "Week calendar" "o a w" #'anthe-week
       :desc "Month calendar" "o a M" #'anthe-month)
+
+;;; Moving between events and days
+
+(defun anthe-week--day-events (day)
+  "The events shown on DAY: (POSITION . EVENT), their first piece, the
+all-day ones first, then by time."
+  (let ((pos (point-min)) found)
+    (while (setq pos (text-property-not-all pos (point-max) 'anthe-week-event nil))
+      (let ((e (get-text-property pos 'anthe-week-event))
+            (next (next-single-property-change pos 'anthe-week-event nil (point-max))))
+        (when (and (eql (car (get-text-property pos 'anthe-week-slot)) day)
+                   (not (seq-find (lambda (f) (eq (cdr f) e)) found)))
+          (push (cons pos e) found))
+        (setq pos next)))
+    (sort found :key (lambda (f) (let ((e (cdr f)))
+                                   (list (if (anthe-week-event-banner e) 0 1)
+                                         (or (anthe-week-event-from e) 0)
+                                         (or (anthe-week-event-lane e) 0)))))))
+
+(defun anthe-week-next-event (&optional count)
+  "Go to the next event of the day at point, or COUNT later (earlier if negative)."
+  (interactive "p")
+  (let* ((count (or count 1))
+         (day (anthe-week--day-shown))
+         (events (anthe-week--day-events day))
+         (here (get-text-property (point) 'anthe-week-event))
+         (index (seq-position events here (lambda (f e) (eq (cdr f) e))))
+         (minutes (cdr (get-text-property (point) 'anthe-week-slot)))
+         ;; Not on one: the first after point's time (before, going back)
+         (index (or index
+                    (let ((after (if minutes
+                                     (seq-position events minutes
+                                                   (lambda (f m) (and (not (anthe-week-event-banner (cdr f)))
+                                                                      (>= (anthe-week-event-from (cdr f)) m))))
+                                   ;; A day, no time: from its first
+                                   0)))
+                      (if (> count 0) (1- (or after (length events))) (or after (length events))))))
+         (target (+ index count)))
+    (cond ((null events) (message "No event on %s" (anthe-week--date day "%A %-d %B")))
+          ((or (< target 0) (>= target (length events)))
+           (message "The %s event of %s" (if (> count 0) "last" "first") (anthe-week--date day "%A %-d %B")))
+          (t (goto-char (car (nth target events)))))))
+
+(defun anthe-week-previous-event (&optional count)
+  "Go to the previous event of the day at point, or COUNT earlier."
+  (interactive "p")
+  (anthe-week-next-event (- (or count 1))))
+
+(defun anthe-week--find-slot (slot)
+  "The position of SLOT, (DAY . MINUTES): on this line first."
+  (let ((match (lambda (start end)
+                 (let ((pos start))
+                   (while (and pos (< pos end) (not (equal (get-text-property pos 'anthe-week-slot) slot)))
+                     (setq pos (next-single-property-change pos 'anthe-week-slot nil end)))
+                   (and pos (< pos end) pos)))))
+    (or (funcall match (line-beginning-position) (line-end-position))
+        (funcall match (point-min) (point-max)))))
+
+(defun anthe-week-next-day (&optional count)
+  "Go to the next day, or COUNT later (earlier if negative), at the same
+time; the next week or month shown past the last day."
+  (interactive "p")
+  (let* ((slot (get-text-property (point) 'anthe-week-slot))
+         (day (+ (or (car slot) (anthe-week--day-shown)) (or count 1)))
+         (target (cons day (cdr slot))))
+    (unless (anthe-week--find-slot (cons day nil))
+      (setq anthe-week--start (anthe-week--period-start day))
+      (anthe-week--render))
+    (goto-char (or (anthe-week--find-slot target)
+                   (and (cdr slot) (anthe-week--nearest-slot day (cdr slot)))
+                   (anthe-week--find-slot (cons day nil))
+                   (point)))))
+
+(defun anthe-week--nearest-slot (day minutes)
+  "The position of DAY's time nearest MINUTES, the hours shown differing."
+  (let ((pos (point-min)) best)
+    (while (setq pos (next-single-property-change pos 'anthe-week-slot))
+      (let ((slot (get-text-property pos 'anthe-week-slot)))
+        (when (and (eql (car slot) day) (cdr slot)
+                   (or (null best) (< (abs (- (cdr slot) minutes)) (car best))))
+          (setq best (cons (abs (- (cdr slot) minutes)) pos)))))
+    (cdr best)))
+
+(defun anthe-week-previous-day (&optional count)
+  "Go to the previous day, or COUNT earlier."
+  (interactive "p")
+  (anthe-week-next-day (- (or count 1))))
 
 ;;; Searching an event
 
