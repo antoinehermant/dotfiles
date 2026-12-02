@@ -188,6 +188,10 @@ else."
 
 (add-to-list 'vterm-eval-cmds '("anthe/vterm-raw" anthe/vterm-raw))
 
+;; What a terminal's program copies (OSC 52: UBELIX's Emacs's yank, through
+;; tmux; Neovim's) comes into the kill ring and the clipboard
+(setq vterm-enable-manipulate-selection-data-by-osc52 t)
+
 ;; UBELIX's tmux session (bin/hpc-session, on the hpc branch) in a vterm:
 ;; when it attaches, it tells us as Neovim does. The buffer is then UBELIX,
 ;; every key goes there, to its Emacs or Neovim, C-z gives them back to
