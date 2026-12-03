@@ -798,11 +798,26 @@ The first index only takes note of those already there."
       (mu4e-search-maildir inbox)
     (mu4e-search (format "maildir:/%s*" account))))
 
+(defun anthe/mu4e-go-to-account (account)
+  "Show all the mail of ACCOUNT, its trash and spam left out."
+  (mu4e-search
+   (concat (format "maildir:/%s/*" account)
+           (mapconcat (lambda (maildir) (format " AND NOT maildir:\"%s\"" maildir))
+                      (seq-filter (lambda (maildir)
+                                    (and (string-prefix-p (format "/%s/" account) maildir)
+                                         (= 2 (anthe/mu4e--folder-rank
+                                               (file-name-nondirectory maildir)))))
+                                  (mu4e-get-maildirs))
+                      ""))))
+
+;; g and the account's key: its inbox; g and the key in capital: all its mail
 (with-eval-after-load 'mu4e
   (pcase-dolist (`(,key . ,account) anthe/mu4e-account-keys)
-    (let ((go (lambda () (interactive) (anthe/mu4e-go-to-inbox account))))
+    (let ((go (lambda () (interactive) (anthe/mu4e-go-to-inbox account)))
+          (go-all (lambda () (interactive) (anthe/mu4e-go-to-account account))))
       (dolist (map (list mu4e-main-mode-map mu4e-headers-mode-map mu4e-view-mode-map))
-        (evil-define-key* 'normal map (kbd (concat "g" key)) go)))))
+        (evil-define-key* 'normal map (kbd (concat "g" key)) go)
+        (evil-define-key* 'normal map (kbd (concat "g" (upcase key))) go-all)))))
 
 ;; gb opens the message in qutebrowser, for what shr renders badly
 (defun anthe/mu4e-view-in-browser ()
@@ -1438,7 +1453,17 @@ The latest and the unread messages are expanded, without what they quote."
 
 (add-hook 'mu4e-search-hook #'anthe/mu4e--switch-to-searched-context)
 
-;; The main view lists the accounts in place of the maildir shortcuts
+;; The main view lists the accounts in place of the maildir shortcuts: the
+;; unread and all messages of the inbox, and in brackets of the whole
+;; account (trash and spam left out)
+(defun anthe/mu4e--inbox-counts (account counts)
+  "Return the (UNREAD . TOTAL) messages of ACCOUNT's inbox in COUNTS."
+  (or (cdr (assoc (format "/%s/INBOX" account) counts)) '(0 . 0)))
+
+(defun anthe/mu4e--main-unread (count)
+  "COUNT unread messages, highlighted unless none."
+  (if (> count 0) (propertize (number-to-string count) 'face 'mu4e-unread-face) "0"))
+
 (defun anthe/mu4e--main-accounts ()
   "Return the lines of the accounts, each showing its inbox when activated."
   (let* ((counts (anthe/mu4e--counts))
@@ -1446,14 +1471,20 @@ The latest and the unread messages are expanded, without what they quote."
          (width (apply #'max 0 (mapcar #'string-width accounts)))
          (addresses (mapcar (lambda (name) (or (anthe/mu4e--context-address name) ""))
                             accounts))
-         (address-width (apply #'max 0 (mapcar #'string-width addresses))))
+         (address-width (apply #'max 0 (mapcar #'string-width addresses)))
+         (inbox-width (apply #'max 0 (mapcar (lambda (name)
+                                               (let ((count (anthe/mu4e--inbox-counts name counts)))
+                                                 (string-width (format "%d/%d" (car count) (cdr count)))))
+                                             accounts))))
     (cl-loop
      for name in accounts
      for address in addresses
      for (unread . total) = (anthe/mu4e--account-counts name counts)
+     for (inbox-unread . inbox-total) = (anthe/mu4e--inbox-counts name counts)
+     for inbox = (format "%d/%d" inbox-unread inbox-total)
      for key = (car (rassoc name anthe/mu4e-account-keys))
      concat (mu4e--main-action
-             (format "\t* %s %s%s  %s%s  %s/%d\n"
+             (format "\t* %s %s%s  %s%s  %s/%d%s  (%s/%d)\n"
                      (if key
                          (format "[%s]" (propertize (concat "g" key) 'face 'mu4e-highlight-face))
                        "    ")
@@ -1461,9 +1492,10 @@ The latest and the unread messages are expanded, without what they quote."
                      (make-string (- width (string-width name)) ?\s)
                      address
                      (make-string (- address-width (string-width address)) ?\s)
-                     (if (> unread 0)
-                         (propertize (number-to-string unread) 'face 'mu4e-unread-face)
-                       "0")
+                     (anthe/mu4e--main-unread inbox-unread)
+                     inbox-total
+                     (make-string (- inbox-width (string-width inbox)) ?\s)
+                     (anthe/mu4e--main-unread unread)
                      total)
              (lambda () (interactive) (anthe/mu4e-go-to-inbox name))
              " "))))

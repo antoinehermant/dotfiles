@@ -45,7 +45,10 @@ page as a quickmark, prompting in Emacs with the existing names.
 
 In mu4e (main view, message list and message, Evil normal state), see
 `anthe-mu4e.el`: `gm` Gmail, `gw` Work, `gi` Infomaniak, `ga` AntADatabase,
-`gu` UniBe go to the inbox of that account; `J` jumps to a folder, choosing
+`gu` UniBe go to the inbox of that account, and the letter in capital
+(`gM`, `gW`, `gI`, `gA`, `gU`) to all its mail, but its trash and spam; the
+Accounts section shows the inbox's unread and all messages, the whole
+account's in brackets; `J` jumps to a folder, choosing
 the account first. `gb` opens the message at point in qutebrowser, for HTML
 that renders badly in Emacs. Saved searches (`b` then the key): `i` all the
 inboxes, `T` To do (flagged). In the main view, `q` closes it (kills the buffer, for the dashboard if nothing else is left in the workspace; mu4e goes
