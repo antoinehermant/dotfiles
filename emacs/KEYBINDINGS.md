@@ -45,7 +45,10 @@ page as a quickmark, prompting in Emacs with the existing names.
 
 In mu4e (main view, message list and message, Evil normal state), see
 `anthe-mu4e.el`: `gm` Gmail, `gw` Work, `gi` Infomaniak, `ga` AntADatabase,
-`gu` UniBe go to the inbox of that account; `J` jumps to a folder, choosing
+`gu` UniBe go to the inbox of that account, and the letter in capital
+(`gM`, `gW`, `gI`, `gA`, `gU`) to all its mail, but its trash and spam; the
+Accounts section shows the inbox's unread and all messages, the whole
+account's in brackets; `J` jumps to a folder, choosing
 the account first. `gb` opens the message at point in qutebrowser, for HTML
 that renders badly in Emacs. Saved searches (`b` then the key): `i` all the
 inboxes, `T` To do (flagged). In the main view, `q` closes it (kills the buffer, for the dashboard if nothing else is left in the workspace; mu4e goes
@@ -165,6 +168,7 @@ message, `S-TAB` all, `C-j`/`C-k` move, `RET` opens it in mu4e, `q` quits).
 ### 2026-11-19
 
 - Week calendar on `SPC o a w` (`anthe-week.el`), next to Doom's agenda keys under `SPC o a`: the events of `~/org/calendar.org` (khalel) a column a day, hours down the side, events as blocks, those at the same time side by side, all-day ones on top, a line at the time now. `]`, `[`, `.` move by week, `RET` opens an event, `gr` refreshes, `S` syncs. The dashboard shows the same week first (the next one at the weekend).
+- The dashboard keeps up to date by itself (`anthe-dashboard.el`): drawn again when a file of the agenda is saved (a task done, an event added), a task's state changes or a capture is filed, and each minute for the time line, only while it shows and once Emacs has been idle 1.5 s (`anthe-dashboard-live-idle`); hidden meanwhile, it is drawn again when it shows. Its tasks show the work context first (`p` cycles personal, all, work).
 - Each monitor has its own dashboard, laid out at its width (`*dashboard*` on the first workspace, `*dashboard: 2*` on the second); a window whose last buffer is closed shows its monitor's. The calendars sync in the background 3 s after startup, then every 5 minutes (`anthe-dashboard-sync-interval`; only their vdirsyncer pairs, those named for a calendar), and the events are imported and the dashboard drawn again only when something changed. `S` in the week syncs at once. Login shows a loading screen (`bin/anthe-splash`): the lock screen's wallpaper and a ring filling as Emacs loads, until EXWM shows Emacs (or a click, or 45 s).
 - Work agenda (`SPC o a a w`): whole weeks from Monday, opened scrolled to today with the days before above it; `]` and `[` show the next and previous weeks whole.
 - Bar: a click on Bluetooth opens a menu to turn it on or off and to connect or disconnect the paired devices; processors and memory used are shown, a click opens `proced`. A Bluetooth keyboard or mouse connecting gets the keyboard preferences (layout, Caps Lock as Control, repeat rate); the keyboard connecting also connects the mouse.
@@ -234,4 +238,6 @@ message, `S-TAB` all, `C-j`/`C-k` move, `RET` opens it in mu4e, `q` quits).
 - Equations in Org (`anthe-latex.el`): those of a note missing from the cache are made at once, in one LaTeX and one dvisvgm run in the background, then shown by Org (a note of 45 opened in 0.1 s, its equations 6 s later, instead of 12 s blocked). The size of the text (scale 1.0), no background, they follow the zoom (`C-=`, `C--`), and in a table each is padded to its source's width, so the columns stay aligned.
 - In mu4e's headers, `d` (trash), `r` (archive) and `D` (delete) on a folded thread mark all its messages, then go to the next thread; `x` executes as usual (`anthe-mu4e.el`). `T`, evil-collection's, marks a thread read.
 - In org, company marks org-roam's titles (`anthe-company.el`): a note's icon and "note" beside them, the words of the buffer with their own text icon, so a link to a note is told from a word.
+- In Org, typing `\(` gives `\(  \)`, the cursor between the spaces (smartparens, `anthe-latex.el`).
+- Live equation preview (`anthe-latex-live-mode`, `anthe-latex.el`), in Org, LaTeX and the compose buffer: while the cursor is in an equation, a popup under it shows it rendered, made again a quarter second after each pause in typing; the text stays source. An equation not closed yet is closed for the preview; one that doesn't compile (a brace open) keeps the last image. Its images go to `/tmp/anthe-latex-live/`, not the note's cache. `anthe-latex-live-scale` (1.3) sizes it, `anthe-latex-live-delay` (0.25 s) the pause; `M-x anthe-latex-live-mode` turns it off in a buffer.
 - In the agent-shell compose buffer, the equations show as images (`anthe-latex-text-preview-mode`, `anthe-latex.el`): `$…$`, `$$…$$`, `\(…\)`, `\[…\]` (not `$5 and $10`), made all at once in the background half a second after typing pauses, from Org's cache; the one the cursor is in shows its source, as org-fragtog. The text sent is the source. `M-x anthe-latex-text-preview-mode` in any other buffer.

@@ -241,15 +241,15 @@ Sidlerstrasse 5, CH-3012 Bern
                         (if (anthe/mu4e--gmail-inbox-p msg)
                             (mu4e--server-remove docid)
                           (mu4e--server-move docid (mu4e--mark-check-target target) "-N")))))
-  ;; On a folded thread, d, r and D mark all its messages, not only the
-  ;; one shown (T t marks any thread, folded or not, with a mark asked)
+  ;; On a folded thread, d, r and D mark its messages, not only the one
+  ;; shown (M marks any thread, folded or not, with a mark asked)
   (dolist (pair '((mu4e-headers-mark-for-trash . trash)
                   (mu4e-headers-mark-for-refile . refile)
                   (mu4e-headers-mark-for-delete . delete)))
     (advice-add (car pair) :around
                 (let ((mark (cdr pair)))
                   (lambda (fn &rest args)
-                    (if (and (derived-mode-p 'mu4e-headers-mode) (mu4e-thread-is-folded))
+                    (if (and (derived-mode-p 'mu4e-headers-mode) (anthe/mu4e--folded-p))
                         (anthe/mu4e-mark-folded-thread mark)
                       (apply fn args))))
                 `((name . ,(intern (format "anthe/mu4e-thread-%s" (cdr pair)))))))
@@ -568,14 +568,6 @@ kept after both versions; messages with other MML tags are left alone."
   "Return the mailbox column of MSG in the message list."
   (propertize (or (anthe/mu4e--account msg) "") 'face 'shadow))
 
-(defun anthe/mu4e-mark-folded-thread (mark)
-  "Mark with MARK all the messages of the folded thread at point, then go
-to the next thread."
-  (let ((start (point)))
-    (mu4e-headers-mark-thread-using-markpair (cons mark nil))
-    (goto-char start)
-    (mu4e-headers-next-thread)))
-
 (defun anthe/mu4e--gmail-inbox-p (msg)
   "Return non-nil if MSG is in the inbox of a Gmail account."
   (and (string-suffix-p "/INBOX" (mu4e-message-field msg :maildir))
@@ -806,11 +798,26 @@ The first index only takes note of those already there."
       (mu4e-search-maildir inbox)
     (mu4e-search (format "maildir:/%s*" account))))
 
+(defun anthe/mu4e-go-to-account (account)
+  "Show all the mail of ACCOUNT, its trash and spam left out."
+  (mu4e-search
+   (concat (format "maildir:/%s/*" account)
+           (mapconcat (lambda (maildir) (format " AND NOT maildir:\"%s\"" maildir))
+                      (seq-filter (lambda (maildir)
+                                    (and (string-prefix-p (format "/%s/" account) maildir)
+                                         (= 2 (anthe/mu4e--folder-rank
+                                               (file-name-nondirectory maildir)))))
+                                  (mu4e-get-maildirs))
+                      ""))))
+
+;; g and the account's key: its inbox; g and the key in capital: all its mail
 (with-eval-after-load 'mu4e
   (pcase-dolist (`(,key . ,account) anthe/mu4e-account-keys)
-    (let ((go (lambda () (interactive) (anthe/mu4e-go-to-inbox account))))
+    (let ((go (lambda () (interactive) (anthe/mu4e-go-to-inbox account)))
+          (go-all (lambda () (interactive) (anthe/mu4e-go-to-account account))))
       (dolist (map (list mu4e-main-mode-map mu4e-headers-mode-map mu4e-view-mode-map))
-        (evil-define-key* 'normal map (kbd (concat "g" key)) go)))))
+        (evil-define-key* 'normal map (kbd (concat "g" key)) go)
+        (evil-define-key* 'normal map (kbd (concat "g" (upcase key))) go-all)))))
 
 ;; gb opens the message in qutebrowser, for what shr renders badly
 (defun anthe/mu4e-view-in-browser ()
@@ -1184,18 +1191,39 @@ mu sorts them by their latest message, which may be one of my replies."
   (anthe/mu4e-view-thread-newer t))
 
 ;; M marks the thread with a mark to choose, but not its messages from other
-;; folders (such as the replies in Sent), which only show for context
-(defun anthe/mu4e-mark-thread ()
-  "Mark the messages of the thread at point that match the search."
-  (interactive)
+;; folders (such as the replies in Sent), which only show for context; d, r
+;; and D on a folded thread mark it as M does (in the mu4e settings above)
+(defun anthe/mu4e--mark-thread (markpair)
+  "Mark with MARKPAIR the messages of the thread at point that match the search."
   (let ((id (or (anthe/mu4e--thread-id (mu4e-message-at-point))
-                (user-error "The message list has no threads")))
-        (markpair (mu4e--mark-get-markpair "Mark the thread with: " t)))
+                (user-error "The message list has no threads"))))
     (mu4e-headers-for-each
      (lambda (msg)
        (when (and (equal id (anthe/mu4e--thread-id msg))
                   (not (plist-get (mu4e-message-field msg :meta) :related)))
          (mu4e-mark-at-point (car markpair) (cdr markpair)))))))
+
+(defun anthe/mu4e-mark-thread ()
+  "Mark the messages of the thread at point that match the search."
+  (interactive)
+  (anthe/mu4e--mark-thread (mu4e--mark-get-markpair "Mark the thread with: " t)))
+
+(defun anthe/mu4e--folded-p ()
+  "Whether the thread at point is folded: more than one message, not unfolded."
+  (when-let* ((msg (mu4e-message-at-point t))
+              (id (anthe/mu4e--thread-id msg)))
+    (and mu4e-search-threads
+         (not (member id anthe/mu4e--unfolded))
+         (cdr (seq-find (lambda (thread) (equal id (anthe/mu4e--thread-id (cdar thread))))
+                        (anthe/mu4e--threads))))))
+
+(defun anthe/mu4e-mark-folded-thread (mark)
+  "Mark with MARK the folded thread at point, then go to the next thread."
+  (let ((start (point)))
+    (anthe/mu4e--mark-thread (cons mark nil))
+    (goto-char start)
+    (when-let* ((next (anthe/mu4e--thread-position nil)))
+      (anthe/mu4e--goto-message next))))
 
 ;;; Conversation: a thread in one buffer, latest message first
 
@@ -1425,7 +1453,17 @@ The latest and the unread messages are expanded, without what they quote."
 
 (add-hook 'mu4e-search-hook #'anthe/mu4e--switch-to-searched-context)
 
-;; The main view lists the accounts in place of the maildir shortcuts
+;; The main view lists the accounts in place of the maildir shortcuts: the
+;; unread and all messages of the inbox, and in brackets of the whole
+;; account (trash and spam left out)
+(defun anthe/mu4e--inbox-counts (account counts)
+  "Return the (UNREAD . TOTAL) messages of ACCOUNT's inbox in COUNTS."
+  (or (cdr (assoc (format "/%s/INBOX" account) counts)) '(0 . 0)))
+
+(defun anthe/mu4e--main-unread (count)
+  "COUNT unread messages, highlighted unless none."
+  (if (> count 0) (propertize (number-to-string count) 'face 'mu4e-unread-face) "0"))
+
 (defun anthe/mu4e--main-accounts ()
   "Return the lines of the accounts, each showing its inbox when activated."
   (let* ((counts (anthe/mu4e--counts))
@@ -1433,14 +1471,20 @@ The latest and the unread messages are expanded, without what they quote."
          (width (apply #'max 0 (mapcar #'string-width accounts)))
          (addresses (mapcar (lambda (name) (or (anthe/mu4e--context-address name) ""))
                             accounts))
-         (address-width (apply #'max 0 (mapcar #'string-width addresses))))
+         (address-width (apply #'max 0 (mapcar #'string-width addresses)))
+         (inbox-width (apply #'max 0 (mapcar (lambda (name)
+                                               (let ((count (anthe/mu4e--inbox-counts name counts)))
+                                                 (string-width (format "%d/%d" (car count) (cdr count)))))
+                                             accounts))))
     (cl-loop
      for name in accounts
      for address in addresses
      for (unread . total) = (anthe/mu4e--account-counts name counts)
+     for (inbox-unread . inbox-total) = (anthe/mu4e--inbox-counts name counts)
+     for inbox = (format "%d/%d" inbox-unread inbox-total)
      for key = (car (rassoc name anthe/mu4e-account-keys))
      concat (mu4e--main-action
-             (format "\t* %s %s%s  %s%s  %s/%d\n"
+             (format "\t* %s %s%s  %s%s  %s/%d%s  (%s/%d)\n"
                      (if key
                          (format "[%s]" (propertize (concat "g" key) 'face 'mu4e-highlight-face))
                        "    ")
@@ -1448,9 +1492,10 @@ The latest and the unread messages are expanded, without what they quote."
                      (make-string (- width (string-width name)) ?\s)
                      address
                      (make-string (- address-width (string-width address)) ?\s)
-                     (if (> unread 0)
-                         (propertize (number-to-string unread) 'face 'mu4e-unread-face)
-                       "0")
+                     (anthe/mu4e--main-unread inbox-unread)
+                     inbox-total
+                     (make-string (- inbox-width (string-width inbox)) ?\s)
+                     (anthe/mu4e--main-unread unread)
                      total)
              (lambda () (interactive) (anthe/mu4e-go-to-inbox name))
              " "))))

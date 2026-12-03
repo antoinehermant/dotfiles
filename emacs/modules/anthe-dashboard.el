@@ -25,9 +25,11 @@
 ;; task, an article), on to the next card.  RET on a heading opens what the
 ;; card shows, on an item the item.  TAB on a list shows all of it or cuts
 ;; it again.  On the week `]'/`[' the next and previous week, `.' this one;
-;; on the tasks `p' cycles all, work, personal (`anthe-dashboard-task-contexts'),
+;; on the tasks `p' cycles work (shown first), personal, all
+;; (`anthe-dashboard-task-contexts'),
 ;; `,' sets the priority (`+'/`-' up and down), `s' schedules, `D' sets the
-;; deadline, `T' the state; `d' the agenda, `w' the PhD agenda.
+;; deadline, `T' the state; `d' the agenda, `w' the PhD agenda.  It keeps up
+;; to date by itself: a task or an event changed, and each minute.
 ;;
 ;;; Code:
 
@@ -494,9 +496,9 @@ are items."
   "The contexts `p' cycles the tasks through, after all of them: each a name
 and the tags of its tasks (inherited ones too, as a file's #+filetags).")
 
-(defvar anthe-dashboard-task-context nil
+(defvar anthe-dashboard-task-context 'work
   "The context of the tasks shown (see `anthe-dashboard-task-contexts'), nil
-for all.")
+for all.  Work at first.")
 
 (defun anthe-dashboard-cycle-context ()
   "Show all the tasks, then each context's in turn (work, personal)."
@@ -1229,6 +1231,69 @@ The first sync imports whatever came meanwhile, the next ones only changes."
 (add-hook 'window-setup-hook
           (lambda ()
             (run-with-timer anthe-dashboard-sync-delay nil #'anthe-dashboard-start-calendar-sync)))
+
+;; Kept up to date: drawn again when a task or an event changes (a file of
+;; the agenda saved, a task's state changed, a capture) and each minute,
+;; for the time line on the week.  Only while a dashboard shows, once Emacs
+;; is idle, as a draw takes some 0.1 s; one hidden meanwhile is drawn again
+;; when it shows.
+(defvar anthe-dashboard-live-idle 1.5
+  "Seconds without a key before the dashboard is drawn again.")
+
+(defvar anthe-dashboard--stale nil
+  "Non-nil when the dashboards are out of date.")
+
+(defvar anthe-dashboard--idle-timer nil)
+(defvar anthe-dashboard--minute-timer nil)
+
+(defun anthe-dashboard--shown-p ()
+  "Whether a dashboard shows in a window."
+  (seq-some (lambda (buffer) (get-buffer-window buffer 'visible))
+            (anthe-dashboard--buffers)))
+
+(defun anthe-dashboard--redraw-if-stale ()
+  (setq anthe-dashboard--idle-timer nil)
+  ;; Not while the minibuffer asks: at the next minute, or once shown again
+  (when (and anthe-dashboard--stale (anthe-dashboard--shown-p) (not (active-minibuffer-window)))
+    (anthe-dashboard-redraw)))
+
+(defun anthe-dashboard--outdated (&rest _)
+  "The dashboards out of date: drawn again once Emacs is idle, if one
+shows, else when one does."
+  (setq anthe-dashboard--stale t)
+  (when (and (anthe-dashboard--shown-p) (not (timerp anthe-dashboard--idle-timer)))
+    (let ((idle (current-idle-time)))
+      ;; Idle long already, an idle timer would wait for the next pause
+      (setq anthe-dashboard--idle-timer
+            (if (and idle (>= (float-time idle) anthe-dashboard-live-idle))
+                (run-at-time 0 nil #'anthe-dashboard--redraw-if-stale)
+              (run-with-idle-timer anthe-dashboard-live-idle nil
+                                   #'anthe-dashboard--redraw-if-stale))))))
+
+(advice-add 'anthe-dashboard-redraw :after
+            (lambda (&rest _) (setq anthe-dashboard--stale nil))
+            '((name . anthe-dashboard--fresh)))
+
+(defun anthe-dashboard--file-saved ()
+  "Out of date when a file of the agenda is saved (tasks, calendar)."
+  (when (and (derived-mode-p 'org-mode) buffer-file-name
+             (member (file-truename buffer-file-name)
+                     (mapcar #'file-truename (org-agenda-files t))))
+    (anthe-dashboard--outdated)))
+
+(add-hook 'after-save-hook #'anthe-dashboard--file-saved)
+(add-hook 'org-after-todo-state-change-hook #'anthe-dashboard--outdated)
+(add-hook 'org-capture-after-finalize-hook #'anthe-dashboard--outdated)
+;; One shown again, out of date meanwhile
+(defun anthe-dashboard--shown (_frame)
+  (when anthe-dashboard--stale (anthe-dashboard--outdated)))
+
+(add-hook 'window-buffer-change-functions #'anthe-dashboard--shown)
+
+;; Each minute, on the minute
+(when (timerp anthe-dashboard--minute-timer) (cancel-timer anthe-dashboard--minute-timer))
+(setq anthe-dashboard--minute-timer
+      (run-at-time (- 60.5 (mod (float-time) 60)) 60 #'anthe-dashboard--outdated))
 
 (setq initial-buffer-choice #'anthe-dashboard-open)
 (setq doom-fallback-buffer-name "*dashboard*")
