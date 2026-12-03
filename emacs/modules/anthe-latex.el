@@ -112,9 +112,10 @@ each as (VALUE FILE FG BG), FILE the image Org looks for, by PREFIX in DIR."
     fragments "")
    "\\end{document}\n"))
 
-(defun anthe-latex--render (fragments buffer then)
+(defun anthe-latex--render (fragments buffer then &optional live)
   "Make the images of FRAGMENTS in one LaTeX and one dvisvgm run, in the
-background, then call THEN in BUFFER if each was made."
+background, then call THEN in BUFFER if each was made.  LIVE: an equation
+being typed, none made on a LaTeX error, and nothing said."
   (let* ((dir (make-temp-file "org-latex-batch" t))
          (tex (expand-file-name "batch.tex" dir))
          (info (cdr (assq 'dvisvgm org-preview-latex-process-alist)))
@@ -132,9 +133,10 @@ background, then call THEN in BUFFER if each was made."
     (make-process
      :name "org-latex-batch" :buffer nil :noquery t :connection-type 'pipe
      :command (list "sh" "-c"
-                    (format "cd %s && latex -interaction nonstopmode batch.tex >/dev/null; \
+                    (format "cd %s && latex -interaction nonstopmode %s batch.tex >/dev/null; \
 dvisvgm batch.dvi --page=1- --no-fonts --exact-bbox --scale=%s --output='page-%%p.svg' >/dev/null 2>&1"
-                            (shell-quote-argument dir) (/ dpi 140.0)))
+                            (shell-quote-argument dir) (if live "-halt-on-error" "")
+                            (/ dpi 140.0)))
      :sentinel
      (lambda (process _event)
        (unless (process-live-p process)
@@ -142,8 +144,9 @@ dvisvgm batch.dvi --page=1- --no-fonts --exact-bbox --scale=%s --output='page-%%
                             :key (lambda (f) (string-to-number
                                               (replace-regexp-in-string "[^0-9]" "" (file-name-nondirectory f)))))))
            (if (/= (length pages) (length fragments))
-               (message "LaTeX previews: %d of %d made at once, the rest one by one"
-                        (length pages) (length fragments))
+               (unless live
+                 (message "LaTeX previews: %d of %d made at once, the rest one by one"
+                          (length pages) (length fragments)))
              (cl-loop for page in pages for fragment in fragments
                       do (make-directory (file-name-directory (nth 1 fragment)) t)
                       (copy-file page (nth 1 fragment) t)))
@@ -340,6 +343,149 @@ images, the one at the cursor as source."
     (remove-overlays (point-min) (point-max) 'anthe-latex-text t)))
 
 (add-hook 'agent-shell-viewport-edit-mode-hook #'anthe-latex-text-preview-mode)
+
+;;; Live preview: the equation being typed, made again as it changes, in a
+;;; popup under it (Org, LaTeX, and the text buffers above); the text stays
+;;; source.  While it doesn't compile yet (a brace left open), the last
+;;; image made stays.  Made in a cache of its own, in /tmp: the steps typed
+;;; don't fill the note's.
+
+(defvar anthe-latex-live-delay 0.25
+  "Seconds without typing before the equation is made again.")
+
+(defvar anthe-latex-live-scale 1.3
+  "The equation's size in the popup, against the text's.")
+
+(defvar anthe-latex--live-buffer " *anthe-latex-live*")
+(defvar anthe-latex--live-dir (expand-file-name "anthe-latex-live/" temporary-file-directory))
+(defvar-local anthe-latex--live-timer nil)
+(defvar anthe-latex--live-busy nil
+  "Non-nil while an equation is being made; the buffer to look at after.")
+(defvar anthe-latex--live-failed nil
+  "The image of the last equation that didn't compile, not tried again.")
+
+(defun anthe-latex--live-tex (match start)
+  "The equation texmathp found, MATCH opening it at START: (BEG END VALUE).
+Not closed yet, it is closed after the cursor."
+  (let ((close (pcase match
+                 ("$" "$") ("$$" "$$") ("\\(" "\\)") ("\\[" "\\]")
+                 ((rx bos (+ alpha) (? "*") eos) (format "\\end{%s}" match)))))
+    (when close
+      (save-excursion
+        (let ((end (and (search-forward close (+ (point) 5000) t) (point))))
+          (list start (or end (point))
+                (if end
+                    (buffer-substring-no-properties start end)
+                  (concat (buffer-substring-no-properties start (point)) close))))))))
+
+(defun anthe-latex--live-at ()
+  "The equation at the cursor, (BEG END VALUE), or nil."
+  (cond
+   ((derived-mode-p 'org-mode)
+    (let ((context (org-element-context)))
+      (when (org-element-type-p context '(latex-environment latex-fragment))
+        (let ((value (string-trim (org-element-property :value context))))
+          ;; Math only, not a lone \command
+          (when (string-match-p (rx bos (or "$" "\\(" "\\[" "\\begin")) value)
+            (list (org-element-begin context)
+                  (save-excursion (goto-char (org-element-end context))
+                                  (skip-chars-backward " \t\n")
+                                  (point))
+                  value))))))
+   ((derived-mode-p 'latex-mode 'LaTeX-mode)
+    (when (and (require 'texmathp nil t) (texmathp))
+      (anthe-latex--live-tex (car texmathp-why) (cdr texmathp-why))))
+   (t
+    (seq-some (pcase-lambda (`(,beg ,end ,value . ,_))
+                (and (<= beg (point) end) (list beg end value)))
+              (anthe-latex--text-fragments)))))
+
+(defun anthe-latex--live-file (value fg)
+  "The image of VALUE in the live cache."
+  (expand-file-name
+   (format "%s.svg" (sha1 (prin1-to-string
+                           (list org-format-latex-header org-latex-default-packages-alist
+                                 org-latex-packages-alist org-format-latex-options value fg))))
+   anthe-latex--live-dir))
+
+(defun anthe-latex--live-show (file end)
+  "Show FILE in the popup, under END."
+  (let* ((image (create-image file 'svg nil :ascent 'center :mask 'heuristic
+                              :scale (* anthe-latex-live-scale (anthe-latex--scale))))
+         (size (image-size image t)))
+    (with-current-buffer (get-buffer-create anthe-latex--live-buffer)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize " " 'display '(space :width (8))))
+        (insert-image image)
+        (insert (propertize " " 'display '(space :width (8))))))
+    ;; The frame's size is the image's: posframe would measure the text.
+    ;; See-through as company's popup (anthe-company.el)
+    (set-frame-parameter
+     (posframe-show anthe-latex--live-buffer
+                    :position end
+                    :poshandler #'posframe-poshandler-point-bottom-left-corner
+                    :width (1+ (ceiling (+ 16 (car size)) (frame-char-width)))
+                    :height (max 1 (ceiling (cdr size) (frame-char-height)))
+                    :background-color (face-background (if (facep 'company-tooltip) 'company-tooltip 'default)
+                                                       nil t)
+                    :border-width 1
+                    :border-color (face-background (if (facep 'anthe-bar-current-workspace)
+                                                       'anthe-bar-current-workspace
+                                                     'cursor)
+                                                   nil t)
+                    :internal-border-width 6
+                    :hidehandler #'posframe-hidehandler-when-buffer-switch)
+     'alpha-background (if (fboundp 'anthe/company-alpha) (anthe/company-alpha) 100))))
+
+(defun anthe-latex--live-hide ()
+  (when (get-buffer anthe-latex--live-buffer)
+    (posframe-hide anthe-latex--live-buffer)))
+
+(defun anthe-latex--live-refresh (buffer)
+  "Show the equation at BUFFER's cursor, made first if it must be."
+  (when (and (buffer-live-p buffer) (eq buffer (window-buffer)))
+    (with-current-buffer buffer
+      (setq anthe-latex--live-timer nil)
+      (if-let* ((at (anthe-latex--live-at)))
+          (pcase-let* ((`(,_beg ,end ,value) at)
+                       (fg (face-attribute 'default :foreground nil))
+                       (file (anthe-latex--live-file value fg)))
+            (cond
+             ((file-exists-p file) (anthe-latex--live-show file end))
+             ((equal file anthe-latex--live-failed))   ; the last image stays
+             (anthe-latex--live-busy (setq anthe-latex--live-busy buffer))
+             (t
+              (setq anthe-latex--live-busy buffer)
+              (make-directory anthe-latex--live-dir t)
+              (anthe-latex--render
+               (list (list value file fg "Transparent")) buffer
+               (lambda ()
+                 (unless (file-exists-p file) (setq anthe-latex--live-failed file))
+                 (let ((next anthe-latex--live-busy))
+                   (setq anthe-latex--live-busy nil)
+                   (anthe-latex--live-refresh next)))
+               'live))))
+        (anthe-latex--live-hide)))))
+
+(defun anthe-latex--live-later ()
+  "Look at the equation at the cursor once the typing pauses."
+  (when (timerp anthe-latex--live-timer) (cancel-timer anthe-latex--live-timer))
+  (setq anthe-latex--live-timer
+        (run-with-idle-timer anthe-latex-live-delay nil
+                             #'anthe-latex--live-refresh (current-buffer))))
+
+(define-minor-mode anthe-latex-live-mode
+  "Show the equation at the cursor in a popup under it, made again as it
+is typed."
+  :lighter nil
+  (if (and anthe-latex-live-mode (display-graphic-p))
+      (add-hook 'post-command-hook #'anthe-latex--live-later nil t)
+    (remove-hook 'post-command-hook #'anthe-latex--live-later t)
+    (anthe-latex--live-hide)))
+
+(dolist (hook '(org-mode-hook LaTeX-mode-hook agent-shell-viewport-edit-mode-hook))
+  (add-hook hook #'anthe-latex-live-mode))
 
 ;; (use-package org-latex-impatient
 ;;   :defer t

@@ -190,11 +190,15 @@ as it, else not at all, the next completion answering."
 (defvar anthe/company-transparency-offset 5
   "How much less see-through the popup is than the frames, in percent.")
 
+(defun anthe/company-alpha ()
+  "The popup's opacity, in percent: the frames', a little less see-through."
+  (- 100 (max 0 (- (or (bound-and-true-p anthe/transparency) 0)
+                   anthe/company-transparency-offset))))
+
 (defun anthe/company-transparency (&rest _)
   "The popup see-through as the frames (anthe-transparency.el, SPC t t), a
 little less, to read it well; opaque without."
-  (let ((alpha (- 100 (max 0 (- (or (bound-and-true-p anthe/transparency) 0)
-                                anthe/company-transparency-offset)))))
+  (let ((alpha (anthe/company-alpha)))
     (when (boundp 'company-box-frame-parameters)
       (setf (alist-get 'alpha-background company-box-frame-parameters) alpha))
     (when (boundp 'company-box-doc-frame-parameters)
