@@ -35,6 +35,16 @@
 (use-package org-fragtog)
 (add-hook 'org-mode-hook 'org-fragtog-mode)
 
+;; \( closes as \(  \), the cursor in the middle, room to type
+(defun anthe-latex--pad-math (_id action _context)
+  "Pad the pair just inserted with a space inside each end."
+  (when (eq action 'insert)
+    (insert "  ")
+    (backward-char)))
+
+(after! smartparens
+  (sp-local-pair 'org-mode "\\(" "\\)" :post-handlers '(:add anthe-latex--pad-math)))
+
 ;;; Equations in Org: all rendered at once, in the background
 ;; Org renders each fragment by itself, a LaTeX and a dvisvgm run each: a
 ;; note with 45 equations took 12 s to open.  As tecosaur's
