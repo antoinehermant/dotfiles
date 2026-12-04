@@ -121,6 +121,33 @@ something else chosen, or nothing."
     (when (string-match-p "\\`qutebrowser-rpc\\(<[0-9]+>\\)?\\'" (process-name process))
       (delete-process process))))
 
+;; One connection made at a time.  Just after qutebrowser starts, its socket
+;; is not there yet, and the connection waits a second (`sit-for') for it:
+;; the reconnect timer could connect meanwhile, the server took that one,
+;; and every request on the one kept here waited behind it, timed out
+(defvar anthe/qutebrowser--connecting nil)
+
+(define-advice qutebrowser-rpc-connect (:around (fn &rest args) anthe-once)
+  "Connect, unless a connection is being made already."
+  (unless anthe/qutebrowser--connecting
+    (let ((anthe/qutebrowser--connecting t))
+      (apply fn args))))
+
+;; Whatever else leaves the connection stuck: a request that times out
+;; connects again and is sent once more, as `qutebrowser-rpc-connect' by hand
+(define-advice qutebrowser-rpc-request (:around (fn &rest args) anthe-retry)
+  "Send the request, connecting again and sending it once more if it times out."
+  (condition-case err
+      (apply fn args)
+    (jsonrpc-error
+     (if (and (equal (alist-get 'jsonrpc-error-message (cdr err)) "Timed out")
+              (not anthe/qutebrowser--connecting))
+         (progn
+           (message "qutebrowser RPC timed out, connecting again")
+           (qutebrowser-rpc-connect t)
+           (apply fn args))
+       (signal (car err) (cdr err))))))
+
 ;; The command source asks qutebrowser for its commands, which fails while it is not running
 (consult-customize qutebrowser-consult--command-source
                    :enabled #'qutebrowser-rpc-connected-p)
