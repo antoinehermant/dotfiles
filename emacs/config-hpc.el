@@ -135,5 +135,17 @@
 (when-let ((libraries (getenv "MODULES_LD_LIBRARY_PATH")))
   (setenv "LD_LIBRARY_PATH" libraries))
 
+;; Emacs keeps the X display of the SSH connection it was started from, gone
+;; once that connection is: ncview (openwith) takes the one of the latest,
+;; which tmux keeps, as the shells at each prompt (bash/.bash_hpc)
+(defun anthe/hpc-display-update (&rest _)
+  "Set DISPLAY to the one of the latest SSH connection to the tmux session."
+  (when (getenv "TMUX")
+    (let ((line (car (ignore-errors (process-lines "tmux" "show-environment" "DISPLAY")))))
+      (when (and line (string-match "\\`DISPLAY=\\(.+\\)" line))
+        (setenv "DISPLAY" (match-string 1 line))))))
+
+(advice-add 'openwith-open-unix :before #'anthe/hpc-display-update)
+
 (provide 'config-ubelix)
 ;;; config-ubelix.el ends here
