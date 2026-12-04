@@ -316,6 +316,33 @@ the child frames."
             (add x y (+ x (- right left)) (+ y (- bottom top)))))))
     rects))
 
+(defun anthe/window-gaps--signature (rectangles)
+  "RECTANGLES as numbers, to compare."
+  (mapcar (lambda (r) (list (slot-value r 'x) (slot-value r 'y)
+                            (slot-value r 'width) (slot-value r 'height)))
+          rectangles))
+
+;; The echo area back to one line once its text is gone: Doom's grow-only
+;; kept it as tall as its longest message, empty, behind the windows' gap,
+;; until C-g
+(setq resize-mini-windows t)
+
+;; Vertico's overlays (the count and the candidates of a buffer switch) were
+;; left in a minibuffer no longer in use.  Emacs measures them to size the
+;; echo area at each change of frame (a monitor, a timer drawing the other
+;; one's dashboard): it grew to as many empty lines as they had, a moment.
+;; Taken away once no minibuffer is left.
+(defun anthe/minibuffer-clean ()
+  "Delete the overlays left in the minibuffers, when none is in use."
+  (when (zerop (minibuffer-depth))
+    (dolist (buffer (buffer-list))
+      (when (and (minibufferp buffer) (buffer-live-p buffer))
+        (with-current-buffer buffer
+          (delete-all-overlays))))))
+
+(add-hook 'minibuffer-exit-hook
+          (lambda () (run-at-time 0 nil #'anthe/minibuffer-clean)))
+
 (defvar anthe/window-gaps--shape-ready nil)
 
 (defun anthe/window-gaps--shape (frame)
@@ -324,8 +351,13 @@ the child frames."
     (require 'xcb-shape)
     (xcb:get-extension-data exwm--connection 'xcb:shape)
     (setq anthe/window-gaps--shape-ready t))
-  (when-let* ((container (frame-parameter frame 'exwm-container)))
-    (xcb:+request exwm--connection
+  (let* ((container (frame-parameter frame 'exwm-container))
+         (rectangles (and container anthe/window-gaps-mode (anthe/window-gaps--rectangles frame)))
+         (shape (if anthe/window-gaps-mode (anthe/window-gaps--signature rectangles) 'none)))
+    ;; Not sent again when the same (a shell's output scrolling)
+    (when (and container (not (equal shape (frame-parameter frame 'anthe/window-gaps-shape))))
+      (set-frame-parameter frame 'anthe/window-gaps-shape shape)
+      (xcb:+request exwm--connection
         (if anthe/window-gaps-mode
             (make-instance 'xcb:shape:Rectangles
                            :operation xcb:shape:SO:Set
@@ -333,13 +365,13 @@ the child frames."
                            :ordering xcb:ClipOrdering:Unsorted
                            :destination-window container
                            :x-offset 0 :y-offset 0
-                           :rectangles (anthe/window-gaps--rectangles frame))
+                           :rectangles rectangles)
           (make-instance 'xcb:shape:Mask
                          :operation xcb:shape:SO:Set
                          :destination-kind xcb:shape:SK:Bounding
                          :destination-window container
                          :x-offset 0 :y-offset 0
-                         :source-bitmap xcb:Pixmap:None)))))
+                         :source-bitmap xcb:Pixmap:None))))))
 
 (defun anthe/window-gaps--round-children (frame)
   "Round the corners of FRAME's visible child frames, the completion popups."
@@ -537,8 +569,12 @@ INNER to OUTER pixels out of it, rounded as the windows."
     (unless entry
       (setq entry (cons layer (cons (anthe/window-edge--create layer) nil)))
       (push entry anthe/window-edge--layers))
-    (let ((id (cadr entry)))
+    (let ((id (cadr entry))
+          (moved (not (equal geometry (cddr entry)))))
       (setcdr (cdr entry) geometry)
+      ;; Kept above its frame; its shape made again only when it moved (a
+      ;; ring shaped anew is a full rectangle a moment: it flashed while a
+      ;; shell's output scrolled, each scroll drawing again)
       (xcb:+request exwm--connection
           (make-instance 'xcb:ConfigureWindow
                          :window id
@@ -548,14 +584,15 @@ INNER to OUTER pixels out of it, rounded as the windows."
                          :x (nth 0 geometry) :y (nth 1 geometry) :width width :height height
                          :sibling (frame-parameter frame 'exwm-container)
                          :stack-mode xcb:StackMode:Above))
-      (anthe/window-edge--shape id xcb:shape:SO:Set
-                                (anthe/window-gaps--round 0 0 width height
-                                                          (+ anthe/window-radius outer)))
-      (anthe/window-edge--shape id xcb:shape:SO:Subtract
-                                (anthe/window-gaps--round (- outer inner) (- outer inner)
-                                                          (- width (- outer inner))
-                                                          (- height (- outer inner))
-                                                          (+ anthe/window-radius inner)))
+      (when moved
+        (anthe/window-edge--shape id xcb:shape:SO:Set
+                                  (anthe/window-gaps--round 0 0 width height
+                                                            (+ anthe/window-radius outer)))
+        (anthe/window-edge--shape id xcb:shape:SO:Subtract
+                                  (anthe/window-gaps--round (- outer inner) (- outer inner)
+                                                            (- width (- outer inner))
+                                                            (- height (- outer inner))
+                                                            (+ anthe/window-radius inner))))
       (xcb:+request exwm--connection (make-instance 'xcb:MapWindow :window id)))))
 
 (defun anthe/window-edge--draw ()
