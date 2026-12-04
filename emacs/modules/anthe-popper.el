@@ -14,10 +14,12 @@
 ;;  fixed order, an icon for their kind, the one shown highlighted as in the
 ;;  top bar; a click shows one.
 ;;
-;;  M-` shows the popup, then the next tab, and so on; with a negative
-;;  prefix the previous one.  It takes the tabs as they are, so a popup is
-;;  never left out (popper's own cycle forgot those not yet closed once).
-;;  SPC ` shows or hides the popup.
+;;  M-` shows the popup, then the next tab, and so on; M-~ (M-S-`) the
+;;  previous one.  It takes the tabs as they are, so a popup is never left
+;;  out (popper's own cycle forgot those not yet closed once).
+;;  SPC v s splits the popup: a second popup beside it, at the bottom too
+;;  (SPC v s again closes the one not selected).  SPC ` hides or shows the
+;;  popups, both when split.
 ;;  agent-shell's compose buffer is a popup too, on the right, beside its
 ;;  shell (anthe-agents.el closes it on sending).
 ;;
@@ -26,6 +28,7 @@
 (add-to-list 'load-path "~/.config/emacs/.local/straight/repos/popper/")
 (use-package! popper
   :bind (("M-`"   . popper-cycle)
+         ("M-~"   . anthe/popper-cycle-back)
          ("C-M-`" . popper-toggle-type))
   :init
   (setq popper-reference-buffers
@@ -61,7 +64,8 @@ compose buffer, beside its shell (`anthe/popper-right-modes')."
     (popper-select-popup-at-bottom buffer alist)))
 
 (map! :leader
-      :desc "popper" "`" #'popper-toggle)
+      :desc "popper" "`" #'anthe/popper-toggle
+      :desc "Split the popup" "v s" #'anthe/popper-split)
 
 ;;; The workspace's popups
 
@@ -100,30 +104,109 @@ a fixed order: by name, numbers as numbers (vterm<2> before vterm<10>)."
                     (buffer-list))
         (lambda (a b) (string-version-lessp (buffer-name a) (buffer-name b)))))
 
+(defun anthe/popper-windows ()
+  "The popup windows open in this frame, left to right."
+  (sort (seq-filter (lambda (window)
+                      (memq (buffer-local-value 'popper-popup-status (window-buffer window))
+                            '(popup user-popup)))
+                    (window-list nil 'no-mini))
+        (lambda (a b) (< (car (window-edges a)) (car (window-edges b))))))
+
 (defun anthe/popper-window ()
-  "The popup window open in this frame, if any."
-  (seq-find (lambda (window)
-              (memq (buffer-local-value 'popper-popup-status (window-buffer window))
-                    '(popup user-popup)))
-            (window-list nil 'no-mini)))
+  "The popup window open in this frame, if any: the selected one if a popup."
+  (let ((windows (anthe/popper-windows)))
+    (car (or (memq (selected-window) windows) windows))))
 
 (defun anthe/popper-cycle (&optional count)
-  "Show the popup, or the COUNTth next tab in it (backwards if negative)."
+  "Show the popups, or the COUNTth next tab in the popup (backwards if
+negative), skipping those shown in another popup window."
   (interactive "p")
   (let* ((buffers (anthe/popper-buffers))
          (window (anthe/popper-window)))
     (cond
      ((null buffers) (message "No popup in this workspace"))
-     ((null window)
-      ;; The one used last
-      (pop-to-buffer (seq-find (lambda (buffer) (memq buffer buffers)) (buffer-list))))
+     ((null window) (anthe/popper-show))
      (t
-      (let* ((index (or (cl-position (window-buffer window) buffers) 0))
-             (next (nth (mod (+ index (or count 1)) (length buffers)) buffers)))
+      (let* ((others (mapcar #'window-buffer (remq window (anthe/popper-windows))))
+             (free (seq-remove (lambda (buffer) (memq buffer others)) buffers))
+             (index (or (cl-position (window-buffer window) free) 0))
+             (next (nth (mod (+ index (or count 1)) (length free)) free)))
         (set-window-buffer window next)
         (select-window window))))))
 
+(defun anthe/popper-cycle-back (&optional count)
+  "Show the popups, or the COUNTth previous tab in the popup."
+  (interactive "p")
+  (anthe/popper-cycle (- (or count 1))))
+
+;;; Two popups side by side
+
+(defvar anthe/popper--shown nil
+  "Per workspace, the popups last shown (left to right) and the one selected,
+shown again together by `anthe/popper-toggle' and M-`.")
+
+(defun anthe/popper--beside (buffer &optional window)
+  "Show BUFFER in a window on the right of the popup WINDOW, and return it:
+the bottom side's next slot, or WINDOW split when not at the side (a popup
+shown in a window of its own)."
+  (setq window (or window (anthe/popper-window)))
+  (if (window-parameter window 'window-side)
+      (display-buffer-in-side-window
+       buffer `((side . bottom) (slot . 1) (window-height . ,popper-window-height)))
+    (let ((new (split-window window nil 'right)))
+      (set-window-buffer new buffer)
+      new)))
+
+(defun anthe/popper-split ()
+  "A second popup beside the popup: the next tab not shown.
+When split already, close the popup window not selected."
+  (interactive)
+  (let ((windows (anthe/popper-windows)))
+    (cond
+     ((null windows) (user-error "No popup shown"))
+     ((cdr windows)
+      (let ((keep (anthe/popper-window)))
+        (dolist (window (remq keep windows))
+          (delete-window window))
+        (select-window keep)))
+     (t
+      (let* ((window (car windows))
+             (buffers (anthe/popper-buffers))
+             (index (or (cl-position (window-buffer window) buffers) 0))
+             (next (nth (mod (1+ index) (length buffers)) buffers)))
+        (if (eq next (window-buffer window))
+            (user-error "No other popup in this workspace")
+          (select-window (anthe/popper--beside next window))))))))
+
+(defun anthe/popper-show ()
+  "Show the popups last shown in this workspace, else the one used last."
+  (let* ((buffers (anthe/popper-buffers))
+         (shown (cdr (assoc (anthe/popper-group) anthe/popper--shown)))
+         (layout (seq-filter (lambda (buffer) (memq buffer buffers)) (car shown))))
+    (if (null layout)
+        ;; The one used last
+        (pop-to-buffer (seq-find (lambda (buffer) (memq buffer buffers)) (buffer-list)))
+      (pop-to-buffer (car layout))
+      (let ((first (selected-window)))
+        (dolist (buffer (cdr layout))
+          (anthe/popper--beside buffer first))
+        (select-window (or (get-buffer-window (cdr shown)) first))))))
+
+(defun anthe/popper-toggle ()
+  "Hide the popups shown, both when split, or show them again."
+  (interactive)
+  (if-let* ((windows (anthe/popper-windows)))
+      (let ((selected (window-buffer (anthe/popper-window))))
+        (setf (alist-get (anthe/popper-group) anthe/popper--shown nil nil #'equal)
+              (cons (mapcar #'window-buffer windows) selected))
+        (dolist (window windows)
+          (popper--delete-popup window)))
+    (if (anthe/popper-buffers)
+        (anthe/popper-show)
+      (message "No popup in this workspace"))))
+
 (define-key global-map [remap popper-cycle] #'anthe/popper-cycle)
+(define-key global-map [remap popper-toggle] #'anthe/popper-toggle)
 
 ;;; The tabs
 

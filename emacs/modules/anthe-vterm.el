@@ -360,6 +360,7 @@ DIRECTION should be 1 for next, -1 for previous."
   (define-key vterm-mode-map (kbd (format "C-M-%d" (1+ i)))
               (intern (format "+workspace/switch-to-%d" i))))
 (define-key vterm-mode-map (kbd "M-`") 'popper-cycle)
+(define-key vterm-mode-map (kbd "M-~") 'anthe/popper-cycle-back)
 
 
 (defun anthe/multi-vterm-popup ()

@@ -1106,19 +1106,48 @@ on, back if negative; past its last, the next card's first."
 ;; monitor's dashboard
 (advice-add 'doom-fallback-buffer :override #'anthe-dashboard-buffer)
 
+;; Drawn in its buffer, its window not selected: selecting a window of the
+;; other monitor, even a moment from a timer, grew the echo area of this one
+;; to four empty lines (Emacs's own doing, in C)
+(defvar anthe-dashboard--window nil
+  "The window the dashboard being drawn shows in, not selected for it.")
+
+(defun anthe-dashboard--draw-in (buffer window)
+  "Draw the dashboard BUFFER again, the point where it was in WINDOW."
+  (let ((dashboard-buffer-name (buffer-name buffer))
+        (anthe-dashboard--window window))
+    (with-current-buffer buffer
+      (if (not window)
+          (dashboard-insert-startupify-lists t)
+        (goto-char (window-point window))
+        (let ((position (anthe-dashboard--position)))
+          (dashboard-insert-startupify-lists t)
+          (when position (anthe-dashboard--restore position))
+          (set-window-point window (point)))))))
+
+(defun anthe-dashboard--center-a (fn)
+  "Centre the dashboard in its window, selected or not."
+  (let ((window anthe-dashboard--window))
+    (if (or (null window) (eq window (selected-window)))
+        (funcall fn)
+      (when-let* ((dashboard-vertically-center-content)
+                  (start (cdr (window-absolute-pixel-position (point-min) window)))
+                  (end (cdr (window-absolute-pixel-position (point-max) window)))
+                  (padding (floor (- (window-pixel-height window) (- end start)) 2))
+                  ((> padding 0))
+                  (lines (1- (floor padding (frame-char-height (window-frame window)))))
+                  ((> lines 0)))
+        (goto-char (point-min))
+        (insert (make-string lines ?\n)))
+      (goto-char (point-min)))))
+
+(advice-add 'dashboard-vertically-center :around #'anthe-dashboard--center-a)
+
 (defun anthe-dashboard-redraw ()
   "Draw the dashboards again, the point where it was."
   (interactive)
   (dolist (buffer (anthe-dashboard--buffers))
-    (let ((dashboard-buffer-name (buffer-name buffer))
-          (window (get-buffer-window buffer t)))
-      (if window
-          (with-selected-window window
-            (let ((position (anthe-dashboard--position)))
-              (dashboard-insert-startupify-lists t)
-              (when position (anthe-dashboard--restore position))))
-        (with-current-buffer buffer
-          (dashboard-insert-startupify-lists t))))))
+    (anthe-dashboard--draw-in buffer (get-buffer-window buffer t))))
 
 (defun anthe-refresh-dashboard-buffer ()
   "Refresh the dashboard buffer without switching to it."
@@ -1167,11 +1196,7 @@ on, back if negative; past its last, the next card's first."
       (when-let* ((window (get-buffer-window buffer t))
                   ((not (equal (window-max-chars-per-line window)
                                (buffer-local-value 'anthe-dashboard--rendered-width buffer)))))
-        (let ((dashboard-buffer-name (buffer-name buffer)))
-          (with-selected-window window
-            (let ((position (anthe-dashboard--position)))
-              (dashboard-insert-startupify-lists t)
-              (when position (anthe-dashboard--restore position)))))))))
+        (anthe-dashboard--draw-in buffer window)))))
 
 (add-hook 'dashboard-after-initialize-hook #'anthe-dashboard--redraw-at-width)
 (add-hook 'window-size-change-functions #'anthe-dashboard--redraw-at-width)
