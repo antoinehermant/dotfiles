@@ -1,0 +1,86 @@
+#!/bin/sh
+# The login screen (GDM) like the lock screen (anthe-lock): the blurred
+# wallpaper behind, in Night Owl colours, and no Ubuntu logo.  Run with sudo,
+# again after changing the wallpaper or after an update of the Yaru theme:
+#
+#   sudo ~/.dotfiles/bin/anthe-login-theme           apply
+#   sudo ~/.dotfiles/bin/anthe-login-theme --undo    back to Ubuntu's
+#
+# Seen at the next login screen (log out, or reboot).  GDM's theme is
+# Yaru's, made again with a few rules added and chosen with
+# update-alternatives, so packages don't overwrite it; the logo is a setting
+# of GDM's own dconf.
+set -e
+
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo." >&2; exit 1; }
+user=${SUDO_USER:-anthe}
+home=$(getent passwd "$user" | cut -d: -f6)
+
+dir=/usr/local/share/anthe-login
+theme=$dir/gdm-theme.gresource
+yaru=/usr/share/gnome-shell/theme/Yaru/gnome-shell-theme.gresource
+logo=/usr/share/gdm/dconf/95-anthe-settings
+
+if [ "$1" = --undo ]; then
+    update-alternatives --remove gdm-theme.gresource "$theme" || true
+    rm -rf "$dir" "$logo"
+    /usr/share/gdm/generate-config
+    echo "Ubuntu's login screen is back at the next login."
+    exit 0
+fi
+
+# The lock screen's background, made if not yet (gdm can't read the home)
+sudo -u "$user" "$home/.dotfiles/bin/anthe-lock" --background
+install -d "$dir"
+install -m 644 "$home/.cache/anthe-lock.png" "$dir/background.png"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+prefix=/org/gnome/shell/theme
+for file in $(gresource list "$yaru"); do
+    mkdir -p "$work$(dirname "$file")"
+    gresource extract "$yaru" "$file" > "$work$file"
+done
+
+# Night Owl: background, text, blue, cyan
+cat >> "$work$prefix/gdm.css" <<EOF
+
+/* anthe-login-theme */
+#lockDialogGroup {
+  background: #011627 url(file://$dir/background.png);
+  background-size: cover;
+  background-position: center; }
+.login-dialog { background-color: transparent; color: #d6deeb; }
+.login-dialog .login-dialog-prompt-entry {
+  background-color: rgba(11, 41, 66, 0.8);
+  color: #d6deeb;
+  caret-color: #7fdbca; }
+.login-dialog .login-dialog-prompt-entry:focus { box-shadow: inset 0 0 0 2px #82aaff; }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:focus,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:hover {
+  background-color: rgba(130, 170, 255, 0.2); }
+EOF
+
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<gresources><gresource prefix="'"$prefix"'">'
+    (cd "$work$prefix" && find . -type f | sed 's|^\./||' | sort) |
+        sed 's|.*|<file>&</file>|'
+    echo '</gresource></gresources>'
+} > "$work/theme.xml"
+glib-compile-resources --sourcedir="$work$prefix" --target="$theme" "$work/theme.xml"
+
+# Above Yaru's priority (15)
+update-alternatives --install /usr/share/gnome-shell/gdm-theme.gresource \
+    gdm-theme.gresource "$theme" 50
+update-alternatives --set gdm-theme.gresource "$theme"
+
+# No logo under the password
+cat > "$logo" <<EOF
+# anthe-login-theme: no Ubuntu logo on the login screen
+[org/gnome/login-screen]
+logo=''
+EOF
+/usr/share/gdm/generate-config
+
+echo "Done: seen at the next login screen (log out, or reboot)."
