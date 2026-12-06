@@ -559,13 +559,62 @@ answer the prompt, or cancel the download on C-g."
                                       nil (file-name-nondirectory default))
                     (quit nil))))
         (if path
-            ;; Called directly: :prompt-accept would split a path with spaces
-            (qutebrowser-rpc-request
-             :eval (list :code (format "objreg.get('prompt-container', scope='window', window=%d, from_command=True).prompt_accept(%s)"
-                                       win-id (json-encode (expand-file-name path)))))
+            (progn
+              ;; Called directly: :prompt-accept would split a path with spaces
+              (qutebrowser-rpc-request
+               :eval (list :code (format "objreg.get('prompt-container', scope='window', window=%d, from_command=True).prompt_accept(%s)"
+                                         win-id (json-encode (expand-file-name path)))))
+              (anthe/qutebrowser--watch-download (directory-file-name (expand-file-name path))))
           (qutebrowser-rpc-request :command (list :commands ":mode-leave" :win-id win-id)))))))
 
 (add-hook 'qutebrowser-on-entered-mode-functions #'anthe/qutebrowser--download-prompt)
+
+;; Once saved, the download opens in Emacs: PDFs in zathura, images in nsxiv
+;; (anthe-pdf.el), text in a buffer; other files in dired, on the file.
+;; Qutebrowser has no signal for it: its downloads are asked each second.
+(defconst anthe/qutebrowser--download-state
+  "(lambda p, os, json: json.dumps(next(([('ok' if d.successful else 'failed') if d.done else 'running', d._filename] for m in ('webengine-download-manager', 'qtnetwork-download-manager') for d in reversed(objreg.get(m).downloads) if d._filename and (d._filename == p or os.path.dirname(d._filename) == p)), ['gone', p])))(%s, __import__('os'), __import__('json'))"
+  "Python giving the state and file of the download saved to a path or in a
+directory, %s: running, ok, failed or gone (removed from the list).")
+
+(defvar anthe/qutebrowser-download-open-extensions
+  '("pdf" "djvu" "epub" "png" "jpg" "jpeg" "gif" "webp" "svg"
+    "txt" "csv" "tsv" "md" "org" "json" "xml" "yaml" "yml" "tex" "bib" "log"
+    "py" "el" "sh" "html")
+  "Downloads opened when saved; others are shown in dired.")
+
+(defun anthe/qutebrowser--watch-download (path)
+  "Open the download saved to PATH, a file or a directory, once saved."
+  (let ((timer nil) (tries 0))
+    (setq timer
+          (run-with-timer
+           1 1
+           (lambda ()
+             (let* ((answer (ignore-errors
+                              (json-parse-string
+                               (qutebrowser-rpc-request
+                                :eval (list :code (format anthe/qutebrowser--download-state
+                                                          (json-encode path)))))))
+                    (state (and answer (elt answer 0)))
+                    (file (and answer (elt answer 1))))
+               (cl-incf tries)
+               (unless (equal state "running")
+                 (cancel-timer timer)
+                 (pcase state
+                   ;; Removed once done, when downloads.remove_finished says so
+                   ((or "ok" (and "gone" (guard (file-regular-p file))))
+                    (anthe/qutebrowser--open-download file))
+                   ("failed" (message "Download failed: %s" file))))
+               ;; An hour at most
+               (when (> tries 3600) (cancel-timer timer))))))))
+
+(defun anthe/qutebrowser--open-download (file)
+  "Show the saved download FILE: open it, or dired on it."
+  (if (member (downcase (or (file-name-extension file) ""))
+              anthe/qutebrowser-download-open-extensions)
+      (find-file file)
+    (dired-jump nil file))
+  (message "Downloaded %s" (abbreviate-file-name file)))
 
 (custom-set-faces!
   '(vertico-group-title :foreground "#51afef")
