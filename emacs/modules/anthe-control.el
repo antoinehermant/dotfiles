@@ -29,20 +29,20 @@
   (let ((output (shell-command-to-string "/home/anthe/projects/perso/python/python-utils/python_utils/home/switch_devices.py sound_system")))
     (message "%s" output)))
 
-;; The Pi's USB disk, through its power page on the Pi (pi/nas-power), which
-;; unmounts it before switching its Tapo socket off: from anywhere on the
-;; WireGuard, and never cut while in use.
+;; The Pi's USB disk, through its page on the Pi (pi/nas-power), which
+;; unmounts it and lets it sleep, or mounts it again: from anywhere on the
+;; WireGuard, and never let go while in use.
 (defvar anthe/nas-power-url "http://10.158.145.1:8095")
 
 (defun my-switch-drive-1 ()
-  "Switch the Pi's USB disk off if it is on, on otherwise."
+  "Switch the Pi's USB disk off if it is mounted, on otherwise."
   (interactive)
   (let* ((status (ignore-errors
                    (json-parse-string
                     (shell-command-to-string
                      (format "curl -s -m 10 %s/status" anthe/nas-power-url))
                     :object-type 'plist)))
-         (action (if (eq (plist-get status :socket) t) "off" "on"))
+         (action (if (eq (plist-get status :mounted) t) "off" "on"))
          (buffer (generate-new-buffer " *nas-power*")))
     (if (not status)
         (message "The Pi's disk page doesn't answer (WireGuard up?)")

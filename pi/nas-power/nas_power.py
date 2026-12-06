@@ -1,27 +1,20 @@
 #!/opt/nas-power/venv/bin/python
-"""Switch the Pi's USB disk on and off from its Tapo strip socket, smoothly.
-
-A small web page on the WireGuard address (http://10.158.145.1:8095), for
-the phone and the laptop (SPC k t d in Emacs, anthe-control.el):
-
-- on: the socket on; the disk mounts by itself as it appears (the udev rule
-  90-storage1.rules), and Immich starts with it (immich.service).
+"""Switch the Pi's USB disk on and off smoothly. The disk is always powered
+(an ordinary socket since 2026-12-06); off is the kernel letting it go,
+asleep. A small web page on the WireGuard address (http://10.158.145.1:8095),
+for the phone and the laptop (SPC k t d in Emacs, anthe-control.el):
+- on: the USB disks are looked for again (a SCSI rescan), the disk appears
+  and mounts by itself (the udev rule 90-storage1.rules), and Immich starts
+  with it (immich.service).
 - off: Immich stops and the disk unmounts (stopping mnt-storage1.mount
   stops what binds to it first), the disk parks its heads and leaves the
-  kernel, and only then the socket goes off. If something still uses the
-  disk, nothing is switched off and the page says what.
-
+  kernel, so nothing wakes it until on. If something still uses the disk,
+  it stays on and the page says what.
 GET / is the page, GET /status the same as JSON, POST /on and /off the
 actions, answered in plain text unless asked from the page.
-
-The strip's credentials are in /etc/nas-power/tapo, lines as
-TAPO_USERNAME,<value> (TAPO_PASSWORD and TAPO_STRIPE_IP too), read by
-anthe only. Installed to /opt/nas-power with nas-power.service; tapo is in
-the venv /opt/nas-power/venv.
+Installed to /opt/nas-power with nas-power.service.
 """
 
-import asyncio
-import csv
 import html
 import json
 import os
@@ -32,40 +25,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from tapo import ApiClient
 
 ADDRESS = ("10.158.145.1", 8095)
-CREDENTIALS = "/etc/nas-power/tapo"
-SOCKET = "drive_1"  # the socket's name in the Tapo app
 DISK = "/dev/disk/by-id/wwn-0x50014ee6ad77c433"  # WD20EZRX
 MOUNT = "/mnt/storage1"
 MOUNT_UNIT = "mnt-storage1.mount"
 MOUNT_WAIT = 90  # seconds for the disk to spin up and mount
-TAPO_TIMEOUT = 5
 
 lock = threading.Lock()  # one switch at a time
-
-
-# The strip
-
-async def _socket(state=None):
-    """The socket's state, after switching it to STATE (True or False) if given."""
-    with open(CREDENTIALS) as f:
-        c = dict(csv.reader(f))
-    client = ApiClient(c["TAPO_USERNAME"], c["TAPO_PASSWORD"], timeout_s=TAPO_TIMEOUT)
-    strip = await client.p300(c["TAPO_STRIPE_IP"])
-    for child in await strip.get_child_device_list():
-        if child.nickname == SOCKET:
-            if state is not None and state != child.device_on:
-                plug = await strip.plug(device_id=child.device_id)
-                await (plug.on() if state else plug.off())
-                return state
-            return child.device_on
-    raise LookupError(f"no socket named {SOCKET} on the strip")
-
-
-def socket(state=None):
-    return asyncio.run(_socket(state))
 
 
 # The disk
@@ -96,22 +63,24 @@ def disk_status():
 
 
 def status():
-    try:
-        plug = socket()
-    except Exception as e:  # the strip may not answer
-        plug = f"unknown ({e})"
-    return {"socket": plug, **disk_status()}
+    return disk_status()
 
 
 def switch_on():
-    if socket(True) and os.path.ismount(MOUNT):
+    if os.path.ismount(MOUNT):
         return "The disk is already on and mounted."
+    if os.path.exists(DISK):
+        run("sudo", "-n", "systemctl", "start", MOUNT_UNIT)
+    else:
+        # Let go by off: the USB disks are looked for again
+        run("sudo", "-n", "sh", "-c",
+            'for scan in /sys/class/scsi_host/host*/scan; do echo "- - -" > "$scan"; done')
     for _ in range(MOUNT_WAIT):
         if os.path.ismount(MOUNT):
             return f"The disk is on and mounted on {MOUNT}."
         time.sleep(1)
-    return (f"The socket is on but the disk didn't mount within {MOUNT_WAIT} s: "
-            "see journalctl -b -u mnt-storage1.mount on the Pi.")
+    return (f"The disk didn't mount within {MOUNT_WAIT} s: is it plugged in? "
+            "See journalctl -b -u mnt-storage1.mount on the Pi.")
 
 
 def switch_off():
@@ -130,8 +99,7 @@ def switch_off():
         run("sudo", "-n", "/usr/sbin/hd-idle", "-t", f"/dev/{device}")
         run("sudo", "-n", "sh", "-c", f"echo 1 > /sys/block/{device}/device/delete")
         time.sleep(2)
-    socket(False)
-    return "The disk is unmounted and off."
+    return "The disk is unmounted and asleep."
 
 
 # The page
@@ -164,7 +132,7 @@ def page(message=""):
     s = status()
     def yes(value):
         return "yes" if value is True else "no" if value is False else str(value)
-    rows = [("Socket", yes(s["socket"])), ("Disk present", yes(s["present"])),
+    rows = [("Disk present", yes(s["present"])),
             ("Mounted", yes(s["mounted"]))]
     if s["present"]:
         rows.append(("Spinning", yes(s["spinning"])))
