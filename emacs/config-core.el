@@ -32,6 +32,17 @@
 (setq default-frame-alist (assq-delete-all 'background-color default-frame-alist))
 (setq default-frame-alist (assq-delete-all 'foreground-color default-frame-alist))
 
+;; The garbage collector: Doom's settings (modules/doom/init.el) wait for a
+;; package `gcmh-mode', never loaded (it is `gcmh'), which left gcmh's own:
+;; 1 GB between collections while typing (Emacs at 1.2 GB), 800 kB once idle
+;; 15 s, so a 90 ms pause every 2 s while watching vterm or btop.  Doom's,
+;; and 16 MB idle: a pause every half minute or so then.
+(after! gcmh
+  (setq gcmh-idle-delay 'auto
+        gcmh-auto-idle-delay-factor 10
+        gcmh-high-cons-threshold (* 64 1024 1024)
+        gcmh-low-cons-threshold (* 16 1024 1024)))
+
 
 ;; This determines the style of line numbers in effect. If set to `nil', line
 ;; numbers are disabled. For relative line numbers, set this to `relative'.
