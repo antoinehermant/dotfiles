@@ -10,9 +10,10 @@
 ;;  screen each second, and vterm turned that into Emacs text and faces, on
 ;;  Emacs's one thread, with a garbage collection every few seconds while it
 ;;  showed.  Alacritty draws it outside Emacs, in the theme's colours and
-;;  font, its background as see-through as the frames' (anthe-transparency.el),
-;;  blurred by picom the same.  Its config is written again when the theme or
-;;  the transparency changes, and Alacritty takes it at once.
+;;  font, its background clear: EXWM puts it over the frame, whose own
+;;  see-through background (anthe-transparency.el) then shows, as in any
+;;  buffer (the two, one over the other, looked darker).  Its config is
+;;  written again when the theme changes, and Alacritty takes it at once.
 ;;
 ;;  The buffer name keeps it out of popper.  No key reaches btop: Emacs takes
 ;;  them all, q quits, SPC is the leader.
@@ -36,23 +37,20 @@ update_ms = 1000
 "
   "Content of the config file for the btop instance run by sysmon.")
 
-(defvar anthe/transparency)
-
 (defun anthe-sysmon--file (name)
   (expand-file-name name doom-cache-dir))
 
 (defun anthe-sysmon--alacritty-config (&rest _)
-  "Write Alacritty's config: the theme's font, colours and transparency.
+  "Write Alacritty's config: the theme's font and colours, the background clear.
 The 16 colours are vterm's: what btop showed in it."
   (cl-flet ((colour (face background)
               (let ((colour (if background (face-background face nil t) (face-foreground face nil t))))
                 (if (and (stringp colour) (color-name-to-rgb colour))
                     (apply #'color-rgb-to-hex (append (color-name-to-rgb colour) '(2)))
                   "#808080"))))
-    (let ((names '(black red green yellow blue magenta cyan white))
-          (alpha (/ (- 100 (or (bound-and-true-p anthe/transparency) 0)) 100.0)))
+    (let ((names '(black red green yellow blue magenta cyan white)))
       (with-temp-file (anthe-sysmon--file "sysmon-alacritty.toml")
-        (insert (format "[window]\nopacity = %.2f\ndecorations = \"None\"\ndynamic_padding = true\n" alpha)
+        (insert "[window]\nopacity = 0.0\ndecorations = \"None\"\ndynamic_padding = true\n"
                 "padding = { x = 6, y = 4 }\n\n"
                 (format "[font]\nsize = %.1f\nnormal = { family = %S }\n\n"
                         (/ (face-attribute 'default :height nil t) 10.0)
@@ -72,8 +70,6 @@ The 16 colours are vterm's: what btop showed in it."
 (with-eval-after-load 'vterm
   (anthe-sysmon--alacritty-config))
 (add-hook 'doom-load-theme-hook #'anthe-sysmon--alacritty-config 90)
-(with-eval-after-load 'anthe-transparency
-  (advice-add 'anthe/transparency-set :after #'anthe-sysmon--alacritty-config))
 
 ;;; The buffer
 
