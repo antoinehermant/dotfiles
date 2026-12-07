@@ -88,5 +88,29 @@
             (lambda ()
               (setq-local company-backends '(company-capf company-jedi (company-files company-dabbrev))))))
 
+;; Sphinx docs whose conf.py is a CMake template (PISM's: configure_file
+;; fills in ${CMAKE_CURRENT_SOURCE_DIR} in the build directory's copy) can't
+;; be built from the sources: rst-sphinx only gave "Configuration error!".
+;; Plain docutils (rst) knows none of Sphinx's roles and directives.  So
+;; neither checks them; the manual is built with make, in the build directory.
+(declare-function flycheck-locate-sphinx-source-directory "flycheck")
+
+(defun anthe/rst-sphinx-template-p ()
+  "Whether this file's Sphinx conf.py is a CMake template."
+  (when-let* (((require 'flycheck nil t))
+              (dir (flycheck-locate-sphinx-source-directory))
+              (conf (expand-file-name "conf.py" dir))
+              ((file-readable-p conf)))
+    (with-temp-buffer
+      (insert-file-contents conf)
+      (search-forward "${CMAKE_" nil t))))
+
+(defun anthe/rst-sphinx-template-checkers ()
+  (when (anthe/rst-sphinx-template-p)
+    (setq-local flycheck-disabled-checkers
+                (append '(rst-sphinx rst) (bound-and-true-p flycheck-disabled-checkers)))))
+
+(add-hook 'rst-mode-hook #'anthe/rst-sphinx-template-checkers)
+
 (provide 'anthe-lsp)
 ;;; anthe-lsp.el ends here
