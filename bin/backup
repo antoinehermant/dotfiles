@@ -6,7 +6,8 @@
 #   backup ls latest ~/org      backup restore latest --include ~/org/x.org --target /tmp/r
 #   backup mount ~/mnt/backup   browse every snapshot as folders (Ctrl-C to leave)
 #
-# The systemd timer rcfiles/systemd/backup.timer runs it every evening.
+# The systemd timer rcfiles/systemd/backup.timer runs it every evening;
+# once a week it also checks the repository.
 # The password is in ~/.secrets/restic-password: without it, the snapshots
 # cannot be read, so keep a copy of it outside this laptop.
 set -euo pipefail
@@ -27,9 +28,16 @@ fail() {
 ssh -o BatchMode=yes -o ConnectTimeout=20 pi true 2>/dev/null \
     || fail "the pi is unreachable"
 
+# Locks left by a run cut off (the pi or the laptop gone mid-way) would make
+# every later forget fail; unlock removes only those whose process is gone
+"$RESTIC" unlock 2>/dev/null || true
+
+# 3: saved, but a file couldn't be read (one changed or gone during the scan)
+status=0
 "$RESTIC" backup "$HOME" --exclude-file "$EXCLUDES" --exclude-caches \
-          --one-file-system --tag auto --compression auto \
-    || fail "restic backup returned $?; see journalctl --user -u backup"
+          --one-file-system --tag auto --compression auto || status=$?
+[ "$status" = 0 ] || [ "$status" = 3 ] \
+    || fail "restic backup returned $status; see journalctl --user -u backup"
 
 # Keep 7 daily, 8 weekly and 12 monthly snapshots. Pruning (freeing the
 # space of the forgotten ones) is slower, so only on Sundays.
@@ -38,3 +46,15 @@ prune=()
 "$RESTIC" forget --tag auto --keep-daily 7 --keep-weekly 8 --keep-monthly 12 \
           "${prune[@]}" \
     || fail "restic forget returned $?"
+
+# Once a week, the repository checked: its structure (the index, every
+# snapshot's trees and files) and 1 % of the data read back (about 1 GB, a
+# different part each time). A run cut off can leave files the pi never
+# wrote (2026-12-07); found here, not when restoring. Weekly since the last
+# check that passed, not on a weekday: the laptop may be off that day.
+stamp=${XDG_STATE_HOME:-$HOME/.local/state}/backup-checked
+if [ -z "$(find "$stamp" -mtime -7 2>/dev/null)" ]; then
+    "$RESTIC" check --read-data-subset=1% \
+        || fail "restic check found errors; see journalctl --user -u backup, then backup repair index"
+    mkdir -p "$(dirname "$stamp")" && touch "$stamp"
+fi
