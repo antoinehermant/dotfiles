@@ -75,11 +75,23 @@ is killed."
   (let* ((file (expand-file-name file))
          (window (selected-window))
          (pending (assoc file anthe-viewers--pending)))
+    (when (and pending (not (file-exists-p (format "/proc/%d" (nth 2 pending)))))
+      (setq anthe-viewers--pending (delq pending anthe-viewers--pending)
+            pending nil))
     (cond ((anthe-viewers--buffer file))
           (pending (setf (nth 1 pending) window))
           (t
+           ;; Should it quit before its window comes (an error, closed at
+           ;; once), it's no longer awaited: the file would never open again
            (let ((process (make-process :name (car command) :noquery t
-                                        :command (append command (list file)))))
+                                        :command (append command (list file))
+                                        :sentinel
+                                        (lambda (process _event)
+                                          (unless (process-live-p process)
+                                            (setq anthe-viewers--pending
+                                                  (seq-remove (lambda (pending)
+                                                                (eql (nth 2 pending) (process-id process)))
+                                                              anthe-viewers--pending)))))))
              (push (list file window (process-id process)) anthe-viewers--pending))))
     ;; After the command that opened the buffer has shown it
     (run-at-time 0 nil
