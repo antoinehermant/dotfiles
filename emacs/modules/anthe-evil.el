@@ -53,6 +53,14 @@
 ;; in the kill ring and the clipboard (anthe-vterm.el).  Told, not asked:
 ;; tmux doesn't answer Emacs's question
 (setq xterm-extra-capabilities '(setSelection))
+;; Set too late when the terminal was set up first (Emacs 31 started in tmux,
+;; on 2026-12-08): xterm's selection then never sent.  On each terminal, and
+;; this one now
+(defun anthe/tty-set-selection-h ()
+  (unless (display-graphic-p)
+    (set-terminal-parameter nil 'xterm--set-selection t)))
+(add-hook 'tty-setup-hook #'anthe/tty-set-selection-h)
+(anthe/tty-set-selection-h)
 ;; Back to the terminal's own on leaving
 (add-hook 'kill-emacs-hook
           (lambda () (unless (display-graphic-p) (send-string-to-terminal "\e[0 q"))))
