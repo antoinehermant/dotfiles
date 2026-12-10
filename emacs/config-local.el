@@ -42,6 +42,7 @@
 (require 'anthe-lsp)
 (require 'anthe-modeline)
 (require 'anthe-mu4e)
+(require 'anthe-notifications)
 (require 'anthe-contacts)
 ;; J.A.R.V.I.S lives in a private repository, outside the dotfiles
 (load (expand-file-name "~/jarvis/emacs/jarvis.el") t)

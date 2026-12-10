@@ -9,7 +9,8 @@
 ;;
 ;;  The popups belong to the workspace they are made or shown in (Doom's,
 ;;  persp), not to a project: a vterm stays in its workspace when it changes
-;;  directory.  Those of no workspace (*Messages*) are in all.
+;;  directory.  *Messages* and *notifications* belong to none, so are in
+;;  all (`anthe/popper-everywhere').
 ;;  The popup window has a tab line, the workspace's popups a tab each in a
 ;;  fixed order, an icon for their kind, the one shown highlighted as in the
 ;;  top bar; a click shows one.
@@ -39,6 +40,7 @@
           "^\\*Python"
           "^\\*compilation"
           "*doom eval*"
+          anthe-notifications-mode
           help-mode
           compilation-mode
           "\\*eshell*\\*$" eshell-mode
@@ -69,6 +71,13 @@ compose buffer, beside its shell (`anthe/popper-right-modes')."
 
 ;;; The workspace's popups
 
+(defvar anthe/popper-everywhere '("\\`\\*Messages\\*\\'" "\\`\\*notifications\\*\\'")
+  "The popups in every workspace, never added to one: their names' regexps.")
+
+(defun anthe/popper-everywhere-p (buffer)
+  (let ((name (buffer-name buffer)))
+    (seq-some (lambda (regexp) (string-match-p regexp name)) anthe/popper-everywhere)))
+
 (defun anthe/popper-group ()
   "The popups' group: the current workspace."
   (if (bound-and-true-p persp-mode) (+workspace-current-name) "main"))
@@ -79,6 +88,7 @@ compose buffer, beside its shell (`anthe/popper-right-modes')."
   "A popup buffer made (a vterm, a Python shell...) joins the current workspace."
   (when (and (bound-and-true-p persp-mode)
              (popper-popup-p (current-buffer))
+             (not (anthe/popper-everywhere-p (current-buffer)))
              (not (persp-contain-buffer-p (current-buffer))))
     (persp-add-buffer (current-buffer) (get-current-persp) nil)))
 
@@ -93,12 +103,13 @@ take it out of the current one, a dead terminal left in the others."
       (kill-buffer buffer))))
 
 (defun anthe/popper-buffers ()
-  "The popups of the current workspace, and those of none (*Messages*), in
+  "The popups of the current workspace, and those of every one, in
 a fixed order: by name, numbers as numbers (vterm<2> before vterm<10>)."
   (sort (seq-filter (lambda (buffer)
                       (and (popper-popup-p buffer)
                            (not (eq (buffer-local-value 'popper-popup-status buffer) 'raised))
                            (or (not (bound-and-true-p persp-mode))
+                               (anthe/popper-everywhere-p buffer)
                                (persp-contain-buffer-p buffer)
                                (null (persp--buffer-in-persps buffer)))))
                     (buffer-list))
@@ -229,7 +240,9 @@ after a space (vterminal<2>: vterm 2)."
   (dolist (window (window-list nil 'no-mini))
     (let ((buffer (window-buffer window)))
       (when (memq (buffer-local-value 'popper-popup-status buffer) '(popup user-popup))
-        (when (and (bound-and-true-p persp-mode) (not (persp-contain-buffer-p buffer)))
+        (when (and (bound-and-true-p persp-mode)
+                   (not (anthe/popper-everywhere-p buffer))
+                   (not (persp-contain-buffer-p buffer)))
           (persp-add-buffer buffer (get-current-persp) nil))
         (with-current-buffer buffer
           (unless (bound-and-true-p tab-line-mode)

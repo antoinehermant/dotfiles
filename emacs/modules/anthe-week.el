@@ -1312,7 +1312,7 @@ RET stays on it, C-g goes back.  The coming events first, then the past ones, th
   (let ((start (anthe-week-event-start event)))
     (notifications-notify
      :app-name "Calendar"
-     :app-icon "x-office-calendar"
+     :app-icon 'x-office-calendar
      :title (anthe-week-event-title event)
      :body (concat (cond ((anthe-week-event-all-day event)
                           (format-time-string "%A %-d %B, all day" start))

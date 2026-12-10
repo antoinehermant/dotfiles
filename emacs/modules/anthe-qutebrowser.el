@@ -569,8 +569,9 @@ answer the prompt, or cancel the download on C-g."
 
 (add-hook 'qutebrowser-on-entered-mode-functions #'anthe/qutebrowser--download-prompt)
 
-;; Once saved, the download opens in Emacs: PDFs in zathura, images in nsxiv
-;; (anthe-pdf.el), text in a buffer; other files in dired, on the file.
+;; Once saved, a notification; clicked, the download opens in Emacs: PDFs in
+;; zathura, images in nsxiv (anthe-pdf.el), text in a buffer; other files (a
+;; zip…) in dired, on the file.  Missed, M-x anthe/qutebrowser-open-last-download.
 ;; Qutebrowser has no signal for it: its downloads are asked each second.
 (defconst anthe/qutebrowser--download-state
   "(lambda p, os, json: json.dumps(next(([('ok' if d.successful else 'failed') if d.done else 'running', d._filename] for m in ('webengine-download-manager', 'qtnetwork-download-manager') for d in reversed(objreg.get(m).downloads) if d._filename and (d._filename == p or os.path.dirname(d._filename) == p)), ['gone', p])))(%s, __import__('os'), __import__('json'))"
@@ -581,10 +582,12 @@ directory, %s: running, ok, failed or gone (removed from the list).")
   '("pdf" "djvu" "epub" "png" "jpg" "jpeg" "gif" "webp" "svg"
     "txt" "csv" "tsv" "md" "org" "json" "xml" "yaml" "yml" "tex" "bib" "log"
     "py" "el" "sh" "html")
-  "Downloads opened when saved; others are shown in dired.")
+  "Downloads opened from their notification; others are shown in dired.")
+
+(defvar anthe/qutebrowser--last-download nil "The file last downloaded.")
 
 (defun anthe/qutebrowser--watch-download (path)
-  "Open the download saved to PATH, a file or a directory, once saved."
+  "Notify of the download saved to PATH, a file or a directory, once saved."
   (let ((timer nil) (tries 0))
     (setq timer
           (run-with-timer
@@ -603,10 +606,31 @@ directory, %s: running, ok, failed or gone (removed from the list).")
                  (pcase state
                    ;; Removed once done, when downloads.remove_finished says so
                    ((or "ok" (and "gone" (guard (file-regular-p file))))
-                    (anthe/qutebrowser--open-download file))
-                   ("failed" (message "Download failed: %s" file))))
+                    (anthe/qutebrowser--notify-download file))
+                   ("failed" (anthe/qutebrowser--notify-download file t))))
                ;; An hour at most
                (when (> tries 3600) (cancel-timer timer))))))))
+
+(defun anthe/qutebrowser--notify-download (file &optional failed)
+  "Notify that FILE is downloaded, or FAILED; clicked, it opens."
+  (require 'notifications)
+  (require 'xml)
+  (unless failed (setq anthe/qutebrowser--last-download file))
+  (notifications-notify
+   :app-name "qutebrowser" :app-icon (if failed 'dialog-error 'folder-download)
+   :urgency (if failed 'critical 'normal)
+   :title (if failed "Download failed" "Downloaded")
+   :body (xml-escape-string (abbreviate-file-name file))
+   :actions (unless failed '("default" "Open"))
+   :on-action (unless failed
+                (lambda (_id _key) (anthe/qutebrowser--open-download file)))))
+
+(defun anthe/qutebrowser-open-last-download ()
+  "Open the file last downloaded with qutebrowser."
+  (interactive)
+  (if anthe/qutebrowser--last-download
+      (anthe/qutebrowser--open-download anthe/qutebrowser--last-download)
+    (user-error "No download yet")))
 
 (defun anthe/qutebrowser--open-download (file)
   "Show the saved download FILE: open it, or dired on it."
