@@ -62,7 +62,12 @@ Threads show as their latest message received (not my replies), sorted by
 its date, with the number of messages: `TAB` unfolds one (in dark orange),
 `S-TAB` all, `{`/`}` go by thread and `M` marks a thread (only
 its messages matching the search). In a message, `C-j`/`C-k` go to the
-next/previous thread and `]t`/`[t` to the newer/older message in the thread.
+next/previous thread, message by message through an unfolded one (`{`/`}`
+in the list too), and `]t`/`[t` to the newer/older message in the thread.
+`R`/`W` on a message shown: the reply on its right, quoting nothing. `q`
+on a passage selected in the message (`v`) quotes it into the reply at its
+cursor and goes there to answer; `SPC m q` in the reply quotes the whole
+message (without its signature or the older messages it quotes).
 `zc` shows the whole thread in one buffer, latest first (`TAB` collapses a
 message, `S-TAB` all, `C-j`/`C-k` move, `RET` opens it in mu4e, `q` quits).
 

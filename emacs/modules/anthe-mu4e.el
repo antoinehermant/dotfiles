@@ -770,13 +770,13 @@ The first index only takes note of those already there."
            :body (mapconcat (pcase-lambda (`(,_ ,account ,from ,_))
                               (anthe/mu4e--html-escape (format "%s: %s" account from)))
                             (seq-take (reverse new) 6) "\n")
-           :app-name "mu4e" :app-icon "mail-unread"
+           :app-name "mu4e" :app-icon 'mail-unread
            :actions '("default" "Open") :on-action (lambda (_id _key) (mu4e)))
         (pcase-dolist (`(,msgid ,account ,from ,subject) (reverse new))
           (notifications-notify
            :title (anthe/mu4e--html-escape (format "%s · %s" from account))
            :body (anthe/mu4e--html-escape subject)
-           :app-name "mu4e" :app-icon "mail-unread"
+           :app-name "mu4e" :app-icon 'mail-unread
            :actions '("default" "Open")
            :on-action (lambda (_id _key) (mu4e-view-message-with-message-id msgid))))))))
 
@@ -1097,18 +1097,23 @@ mu sorts them by their latest message, which may be one of my replies."
 
 ;; Moving by thread: to the line showing the next or previous thread
 (defun anthe/mu4e--thread-position (backwards)
-  "Return the first visible line of the next thread, or previous if BACKWARDS."
-  (let ((id (anthe/mu4e--thread-id (mu4e-message-at-point)))
-        (step (if backwards -1 1))
-        found)
+  "Return the first visible line of the next thread, or previous if BACKWARDS.
+In an unfolded thread, the next or previous message: the thread followed."
+  (let* ((id (anthe/mu4e--thread-id (mu4e-message-at-point)))
+         (unfolded (and id (member id anthe/mu4e--unfolded)))
+         (step (if backwards -1 1))
+         found)
     (save-excursion
       (while (and (not found) (zerop (forward-line step)) (not (eobp)))
         (when-let* ((msg (get-text-property (point) 'msg)))
           (unless (or (anthe/mu4e--line-hidden-p)
-                      (and id (equal id (anthe/mu4e--thread-id msg))))
+                      (and id (not unfolded) (equal id (anthe/mu4e--thread-id msg))))
             (setq found (point)))))
-      ;; Backwards, that is the last line of the thread: go to its first one
-      (when (and found backwards)
+      ;; Backwards, that is the last line of a folded thread: go to its first
+      ;; one; an unfolded one is followed up from its last message
+      (when (and found backwards
+                 (not (member (anthe/mu4e--thread-id (get-text-property found 'msg))
+                              anthe/mu4e--unfolded)))
         (let ((other (anthe/mu4e--thread-id (get-text-property found 'msg))))
           (while (and other (zerop (forward-line -1))
                       (equal other (anthe/mu4e--thread-id (mu4e-message-at-point t))))
@@ -1138,7 +1143,8 @@ mu sorts them by their latest message, which may be one of my replies."
   (anthe/mu4e-headers-next-thread t))
 
 (defun anthe/mu4e-view-next-thread (&optional backwards)
-  "Show the latest message of the next thread, or the previous one if BACKWARDS."
+  "Show the latest message of the next thread, or the previous one if BACKWARDS.
+In an unfolded thread, its next or previous message."
   (interactive)
   (let (position)
     (mu4e--view-in-headers-context
@@ -1225,6 +1231,76 @@ mu sorts them by their latest message, which may be one of my replies."
     (when-let* ((next (anthe/mu4e--thread-position nil)))
       (anthe/mu4e--goto-message next))))
 
+;;; Replies: nothing quoted, the message beside them
+
+;; A reply quotes nothing: the message stays shown on its left, and the
+;; recipients' clients show the thread.  What it answers is quoted on
+;; demand: q on a passage selected in the message, at the reply's cursor;
+;; SPC m q in the reply, the whole message, without its signature nor the
+;; messages it quotes itself (the "On ... wrote:" or Outlook's
+;; "From: ... Sent:" and all below)
+(defun anthe/mu4e-cite-message-only ()
+  "Cite the message replied to, without its signature or what it quotes."
+  (save-excursion
+    (save-restriction
+      (goto-char (point-min))
+      ;; Its headers, if any, are left to message's citing
+      (when (looking-at "[A-Za-z-]+: ")
+        (re-search-forward "^$" nil 'move))
+      (narrow-to-region (point) (point-max))
+      (anthe/mu4e--strip-quoted)))
+  (message-cite-original-without-signature))
+
+(defun anthe/mu4e-quote-message ()
+  "Insert at point the message replied to, quoted, without its signature
+or the messages it quotes."
+  (interactive)
+  (let ((parent (or mu4e-compose-parent-message (user-error "Not a reply")))
+        (message-cite-function #'anthe/mu4e-cite-message-only))
+    (insert (mu4e--compose-cite parent))))
+
+(defun anthe/mu4e-quote-region (beg end)
+  "Quote the text from BEG to END of the message into the reply shown beside
+it, at its cursor, and go there to answer it."
+  (interactive "r")
+  (let ((text (string-trim (buffer-substring-no-properties beg end)))
+        (reply (or (seq-find (lambda (window)
+                               (with-current-buffer (window-buffer window)
+                                 (derived-mode-p 'mu4e-compose-mode)))
+                             (window-list nil 'no-mini))
+                   (user-error "No reply shown: R or W first"))))
+    (when (bound-and-true-p evil-mode) (evil-exit-visual-state))
+    (select-window reply)
+    (unless (bolp) (insert "\n"))
+    (insert (replace-regexp-in-string "^" "> " text) "\n\n")
+    (when (bound-and-true-p evil-mode) (evil-insert-state))))
+
+;; After mu4e and Doom's settings for it
+(with-eval-after-load 'mu4e
+  (setq message-cite-function #'mu4e-message-cite-nothing
+        message-citation-line-function #'message-insert-formatted-citation-line
+        message-citation-line-format "On %a %d %b %Y at %R, %N wrote:"))
+
+;; R or W on a message shown: the reply on its right, the message kept on
+;; the left; sent or killed, mu4e puts the windows back.  A new message, or
+;; a reply from the list alone, in the window
+(defun anthe/mu4e--display-compose (buffer alist)
+  "Show the compose BUFFER beside the message shown, else in the window."
+  (if-let* ((view (seq-find (lambda (window)
+                              (with-current-buffer (window-buffer window)
+                                (derived-mode-p 'mu4e-view-mode)))
+                            (window-list nil 'no-mini))))
+      (window--display-buffer buffer (split-window view nil 'right) 'window alist)
+    (display-buffer-same-window buffer alist)))
+
+(with-eval-after-load 'mu4e
+  (setq mu4e-compose-switch 'display-buffer)
+  (evil-define-key* 'visual mu4e-view-mode-map "q" #'anthe/mu4e-quote-region)
+  (map! :map mu4e-compose-mode-map :localleader
+        :desc "Quote the message" "q" #'anthe/mu4e-quote-message))
+(add-to-list 'display-buffer-alist
+             '((derived-mode . mu4e-compose-mode) anthe/mu4e--display-compose))
+
 ;;; Conversation: a thread in one buffer, latest message first
 
 (defvar-local anthe/mu4e--conversation-sections nil
@@ -1258,7 +1334,7 @@ mu sorts them by their latest message, which may be one of my replies."
     (goto-char (point-max))
     (skip-chars-backward " \t\n")
     (delete-region (point) (point-max))
-    (when (= (buffer-size) 0)
+    (when (= (point-min) (point-max))
       (insert text))))
 
 (defun anthe/mu4e--message-text (msg)
