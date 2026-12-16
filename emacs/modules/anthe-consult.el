@@ -63,9 +63,9 @@
 (setq consult-ripgrep-args
       "rg --null --line-buffered --color=never --max-columns=1000 --path-separator / --smart-case --no-heading --with-filename --line-number --search-zip --hidden")
 
+;; NetCDF files are previewed by their description (anthe-file-manager.el)
 (setq consult-preview-excluded-files
-      '("\\.nc\\'"
-        "\\`/[^/|:]+:"
+      '("\\`/[^/|:]+:"
         "\\.gpg\\'"))
 
 ;; (add-to-list 'load-path "~/.config/emacs/.local/elpa/consult-projectile/")

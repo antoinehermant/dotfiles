@@ -25,13 +25,8 @@
 (use-package! openwith
   :config
   (setq openwith-associations
-        `(,(list (openwith-make-extension-regexp '("nc"))
-                 "ncview"
-                 '(file))
-          ,(list (openwith-make-extension-regexp '("nc~"))
-                 "ncview"
-                 '(file))
-          ,(list (openwith-make-extension-regexp '("WAV"))
+        ;; NetCDF files: ncview, ncdump or cdo, chosen (anthe-file-manager.el)
+        `(,(list (openwith-make-extension-regexp '("WAV"))
                  "vlc"
                  '(file))
           ,(list (openwith-make-extension-regexp '("ods"))
