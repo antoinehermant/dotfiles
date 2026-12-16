@@ -42,6 +42,9 @@ ln -sf ~/.dotfiles/bin/anthe-lock ~/.local/bin/anthe-lock
 mkdir -p ~/.config/picom
 ln -sf ~/.dotfiles/rcfiles/picom/picom.conf ~/.config/picom/picom.conf
 ln -sf ~/.dotfiles/rcfiles/picom/emacs-bar.frag ~/.config/picom/emacs-bar.frag
+
+mkdir -p ~/.config/mpv
+ln -sf ~/.dotfiles/rcfiles/mpv/mpv.conf ~/.config/mpv/mpv.conf
 mkdir -p ~/.config/zathura
 ln -sf ~/.dotfiles/rcfiles/zathura/zathurarc ~/.config/zathura/zathurarc
 mkdir -p ~/.config/nsxiv/exec

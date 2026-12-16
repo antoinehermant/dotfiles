@@ -626,8 +626,8 @@ starts following the cursor."
 ;;; mpv
 
 (defvar anthe-video-regexp
-  "\\.\\(?:mp4\\|m4v\\|mkv\\|webm\\|mov\\|avi\\|mpe?g\\|ogv\\|flv\\|wmv\\)\\'"
-  "The files opened in mpv.")
+  "\\.\\(?:mp4\\|m4v\\|mkv\\|webm\\|mov\\|avi\\|mpe?g\\|ogv\\|flv\\|wmv\\|gif\\)\\'"
+  "The files opened in mpv: the videos, and the GIFs, looping.")
 
 (defvar-local anthe-mpv--ipc nil "The connection to mpv's command socket.")
 
@@ -649,9 +649,13 @@ starts following the cursor."
 (defun anthe-mpv-open (file &optional buffer)
   "Show FILE in mpv, as an Emacs buffer; BUFFER, FILE's, is killed."
   (let ((file (expand-file-name file)))
-    (anthe-viewers-open file (mapcar (lambda (arg)
-                                       (string-replace "SOCKET" (anthe-mpv--socket file) arg))
-                                     (anthe-mpv-command))
+    (anthe-viewers-open file (append
+                              (mapcar (lambda (arg)
+                                        (string-replace "SOCKET" (anthe-mpv--socket file) arg))
+                                      (anthe-mpv-command))
+                              ;; A GIF loops, as a browser shows it
+                              (when (string-match-p "\\.gif\\'" (downcase file))
+                                '("--loop-file=inf")))
                         buffer)))
 
 (defun anthe-mpv--send (&rest command)
