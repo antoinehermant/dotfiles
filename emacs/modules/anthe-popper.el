@@ -205,6 +205,30 @@ When split already, close the popup window not selected."
         (anthe/popper-show)
       (message "No popup in this workspace"))))
 
+;; A popup killed (`exit' in its terminal): its window shows the next tab,
+;; else the one before, as a browser does, rather than closing; it closes
+;; with the workspace's last popup (*Messages* and *notifications*, in every
+;; workspace, not counted), or the last one not shown beside
+(defun anthe/popper-kill-next-h ()
+  "Before a popup buffer dies, show the next popup in its windows."
+  (let ((buffer (current-buffer)))
+    (when (popper-popup-p buffer)
+      (dolist (window (anthe/popper-windows))
+        (when (eq (window-buffer window) buffer)
+          (let* ((buffers (anthe/popper-buffers))
+                 (index (or (cl-position buffer buffers) 0))
+                 (beside (mapcar #'window-buffer (remq window (anthe/popper-windows))))
+                 ;; Not *Messages* nor *notifications*, always there
+                 (free (seq-remove (lambda (other) (or (eq other buffer) (memq other beside)
+                                                       (anthe/popper-everywhere-p other)))
+                                   buffers))
+                 (next (or (seq-find (lambda (other) (> (cl-position other buffers) index)) free)
+                           (car (last free)))))
+            (when next
+              (set-window-buffer window next))))))))
+
+(add-hook 'kill-buffer-hook #'anthe/popper-kill-next-h)
+
 (define-key global-map [remap popper-cycle] #'anthe/popper-cycle)
 (define-key global-map [remap popper-toggle] #'anthe/popper-toggle)
 
