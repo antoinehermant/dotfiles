@@ -111,6 +111,9 @@
   (let ((map (make-sparse-keymap)))
     (define-key map [t] #'anthe/vterm-passthrough-send)
     (define-key map (kbd "C-z") #'anthe/vterm-passthrough-toggle)
+    ;; The kill ring (the clipboard), pasted: a bracketed paste, which the
+    ;; terminal's Emacs puts in its own kill ring and yanks
+    (define-key map (kbd "C-S-v") #'vterm-yank)
     map)
   "Every key, sent to the terminal, but C-z.")
 
@@ -212,6 +215,46 @@ else."
 
 (add-to-list 'vterm-eval-cmds '("anthe/vterm-hpc" anthe/vterm-hpc))
 
+;; UBELIX's Emacs, in the terminal, draws no image, PDF nor video: it asks
+;; this Emacs to show them (config-hpc.el, on the hpc branch), through tmux.
+;; They are copied into ~/.cache/ubelix/ (again only if changed), then
+;; opened as any file here, beside the terminal.
+(defvar anthe/vterm-hpc-view-extensions
+  '("png" "jpg" "jpeg" "gif" "svg" "webp" "bmp" "tif" "tiff" "eps" "pdf"
+    "mp4" "m4v" "mkv" "webm" "mov" "avi" "mpg" "mpeg" "ogv"
+    "mp3" "wav" "flac" "ogg")
+  "What UBELIX's Emacs may have shown here.")
+
+(defun anthe/vterm-hpc-view (host file)
+  "Copy FILE from UBELIX's login node HOST (submit02...), and open it."
+  (let* ((cache (expand-file-name "~/.cache/ubelix/"))
+         (node (and (stringp host) (string-match "\\`submit0*\\([1-9]\\)\\b" host)
+                    (match-string 1 host)))
+         (local (and node (stringp file) (file-name-absolute-p file)
+                     (expand-file-name (concat "." file) (concat cache "submit0" node))))
+         (errors (generate-new-buffer " *ubelix-view*")))
+    (if (not (and local (string-prefix-p cache local)
+                  (member (downcase (or (file-name-extension file) ""))
+                          anthe/vterm-hpc-view-extensions)))
+        (message "UBELIX asked to show %S, not shown" file)
+      (make-directory (file-name-directory local) t)
+      (message "Copying %s from UBELIX..." (file-name-nondirectory file))
+      (make-process
+       :name "ubelix-view" :buffer errors :connection-type 'pipe
+       ;; -s: the path as it is, spaces and all, not read by UBELIX's shell
+       :command (list "rsync" "-ts" (format "ubelix%s:%s" node file) local)
+       :sentinel
+       (lambda (process _event)
+         (unless (process-live-p process)
+           (if (zerop (process-exit-status process))
+               (progn (find-file-other-window local)
+                      (message "%s, from UBELIX" (file-name-nondirectory file)))
+             (message "Not copied from UBELIX: %s"
+                      (with-current-buffer errors (string-trim (buffer-string)))))
+           (kill-buffer errors)))))))
+
+(add-to-list 'vterm-eval-cmds '("anthe/vterm-hpc-view" anthe/vterm-hpc-view))
+
 (defun anthe/ubelix ()
   "Show the UBELIX vterm, attached to my tmux session there: made if missing,
 attached again if left (`hpc', bash/.bash_functions)."
@@ -251,6 +294,9 @@ attached again if left (`hpc', bash/.bash_functions)."
 ;; or Neovim's, or any vterm's (insert state's C-z still goes to its shell)
 (evil-define-key '(normal visual motion) vterm-mode-map
   (kbd "C-z") #'anthe/vterm-passthrough-toggle)
+
+(evil-define-key '(normal visual motion insert) vterm-mode-map
+  (kbd "C-S-v") #'vterm-yank)
 
 (defun multi-vterm-execute-region-or-current-line ()
   "Insert text of current line in multi-vterm and execute."
