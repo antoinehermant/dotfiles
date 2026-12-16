@@ -135,5 +135,14 @@ PREDICATE as for it."
 
 (setq read-file-name-function #'anthe/read-file-name-preview)
 
+;; The files selected are previewed, not the directories: no dired buffer
+;; opened (nor one already open shown) as the selection goes through them
+(define-advice consult--temporary-files (:filter-return (open) anthe-no-directories)
+  "OPEN, the preview's opener, but nothing for a directory."
+  (lambda (&optional name)
+    (unless (and name (not (file-remote-p name))
+                 (file-directory-p (expand-file-name name)))
+      (funcall open name))))
+
 (provide 'anthe-consult)
 ;;; anthe-consult.el ends here
