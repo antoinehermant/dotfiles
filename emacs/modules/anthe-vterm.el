@@ -111,11 +111,13 @@
   (let ((map (make-sparse-keymap)))
     (define-key map [t] #'anthe/vterm-passthrough-send)
     (define-key map (kbd "C-z") #'anthe/vterm-passthrough-toggle)
+    ;; On the home row: no terminal can send it, so the terminal loses nothing
+    (define-key map (kbd "C-'") #'anthe/vterm-passthrough-toggle)
     ;; The kill ring (the clipboard), pasted: a bracketed paste, which the
     ;; terminal's Emacs puts in its own kill ring and yanks
     (define-key map (kbd "C-S-v") #'vterm-yank)
     map)
-  "Every key, sent to the terminal, but C-z.")
+  "Every key, sent to the terminal, but C-' and C-z.")
 
 (defvar anthe/vterm-passthrough--alist
   `((anthe/vterm-passthrough . ,anthe/vterm-passthrough-map)))
@@ -180,7 +182,27 @@ them to the terminal if positive."
       (if on (evil-emacs-state) (evil-normal-state)))
     (evil-refresh-cursor)
     (force-mode-line-update)
-    (message (if on "Keys to the terminal (C-z: to Emacs)" "Keys to Emacs (C-z: to the terminal)"))))
+    (message (if on "Keys to the terminal (C-': back to Emacs)" "Keys to Emacs (C-': to the terminal)"))))
+
+;; Who has the keys, on the vterm's mode line: the message above is gone at
+;; the next key, which the terminal takes.  A line always there, so that
+;; switching doesn't resize the terminal (tmux and its Emacs redrawn).
+(defface anthe/vterm-passthrough-face
+  '((t :inherit warning :weight bold))
+  "The mode line's word while the terminal has the keys.")
+
+(defun anthe/vterm-mode-line-state ()
+  "Who has the keys of this vterm, for its mode line."
+  (if anthe/vterm-passthrough
+      (propertize " ⌨ Keys to the terminal · C-' back to Emacs " 'face 'anthe/vterm-passthrough-face)
+    (propertize " Keys to Emacs · C-' to the terminal " 'face 'shadow)))
+
+(defun anthe/vterm-mode-line-h ()
+  "A short mode line for a vterm: its name and who has the keys."
+  (setq-local mode-line-format
+              '(" " mode-line-buffer-identification " " (:eval (anthe/vterm-mode-line-state)))))
+
+(add-hook 'vterm-mode-hook #'anthe/vterm-mode-line-h 90)
 
 (defun anthe/vterm-raw (on)
   "Give every key to the terminal when ON is \"on\", back to evil, inserting,
@@ -294,6 +316,10 @@ attached again if left (`hpc', bash/.bash_functions)."
 ;; or Neovim's, or any vterm's (insert state's C-z still goes to its shell)
 (evil-define-key '(normal visual motion) vterm-mode-map
   (kbd "C-z") #'anthe/vterm-passthrough-toggle)
+
+;; C-' too, from any state: on the home row, and no shell's key
+(evil-define-key '(normal visual motion insert emacs) vterm-mode-map
+  (kbd "C-'") #'anthe/vterm-passthrough-toggle)
 
 (evil-define-key '(normal visual motion insert) vterm-mode-map
   (kbd "C-S-v") #'vterm-yank)
