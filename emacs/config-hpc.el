@@ -147,5 +147,73 @@
 
 (advice-add 'openwith-open-unix :before #'anthe/hpc-display-update)
 
+;; In the terminal, p pastes the laptop's clipboard, as the GUI Emacs does:
+;; read through the latest SSH connection's X forwarding (xsel, 0.2 s).  The
+;; other way, the yanks reach the laptop by OSC 52 (anthe-evil.el).
+(defvar anthe/hpc-clipboard--last nil
+  "The laptop's clipboard as last read, not to be yanked again as new.")
+
+(defun anthe/hpc-clipboard-paste ()
+  "The laptop's clipboard if new: not read before, nor killed here."
+  (if (display-graphic-p)
+      (gui-selection-value)
+    (anthe/hpc-display-update)
+    (let ((text (with-temp-buffer
+                  (when (eq 0 (ignore-errors
+                                (call-process "timeout" nil '(t nil) nil
+                                              "1" "xsel" "--output" "--clipboard")))
+                    (buffer-string)))))
+      (unless (or (null text) (string-empty-p text)
+                  (equal text anthe/hpc-clipboard--last)
+                  (equal text (car kill-ring)))
+        (setq anthe/hpc-clipboard--last text)))))
+
+(setq interprogram-paste-function #'anthe/hpc-clipboard-paste)
+
+;; In the terminal, an image, a PDF or a video opened (find-file, dirvish's
+;; RET...) is shown by the laptop's Emacs, beside the terminal: it copies it
+;; (anthe-vterm.el, on main).  Asked through tmux, by vterm's \e]51;E.
+(defvar anthe/hpc-view-regexp
+  (concat "\\.\\(?:png\\|jpe?g\\|gif\\|svg\\|webp\\|bmp\\|tiff?\\|eps\\|pdf"
+          "\\|mp4\\|m4v\\|mkv\\|webm\\|mov\\|avi\\|mpe?g\\|ogv"
+          "\\|mp3\\|wav\\|flac\\|ogg\\)\\'")
+  "The files the laptop shows, the terminal unable to.")
+
+(defun anthe/hpc-view-p (file)
+  "Non-nil if FILE is to be shown on the laptop: from the terminal in tmux."
+  (and (not (display-graphic-p)) (getenv "TMUX")
+       (stringp file) (not (file-remote-p file))
+       (string-match-p anthe/hpc-view-regexp (downcase file))
+       (file-regular-p file)))
+
+(defun anthe/hpc-view (file)
+  "Ask the laptop's Emacs to show FILE."
+  (let ((call (format "anthe/vterm-hpc-view %s %s"
+                      (prin1-to-string (system-name))
+                      (prin1-to-string (expand-file-name file)))))
+    ;; tmux passes it on as it is, its escapes doubled
+    (send-string-to-terminal
+     (concat "\ePtmux;"
+             (string-replace "\e" "\e\e" (concat "\e]51;E" call "\e\\"))
+             "\e\\"))
+    (message "Shown on the laptop: %s" (file-name-nondirectory file))))
+
+(defun anthe/hpc-view-a (fn file &rest args)
+  "FN on FILE and ARGS, but a file the terminal can't show: to the laptop."
+  (if (anthe/hpc-view-p file)
+      (anthe/hpc-view file)
+    (apply fn file args)))
+
+(dolist (fn '(find-file find-file-other-window find-file-other-frame find-file-other-tab))
+  (advice-add fn :around #'anthe/hpc-view-a))
+
+(defun anthe/hpc-view-dirvish-h (file _find-fn)
+  "Dirvish's RET on a file the terminal can't show: to the laptop, dirvish left open."
+  (when (anthe/hpc-view-p file)
+    (anthe/hpc-view file)
+    t))
+
+(add-hook 'dirvish-find-entry-hook #'anthe/hpc-view-dirvish-h)
+
 (provide 'config-ubelix)
 ;;; config-ubelix.el ends here
