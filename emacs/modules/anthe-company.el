@@ -34,6 +34,9 @@
   :hook (lsp-mode . company-mode)
   :bind (:map company-active-map
               ("<tab>" . 'company-complete-selection)
+              ;; TAB as a terminal sends it (UBELIX in tmux), not only the
+              ;; GUI's <tab>: else company's own, the common prefix only
+              ("TAB" . 'company-complete-selection)
               ("C-l" . 'company-complete-selection)
               ("C-j" . 'company-select-next)
               ("C-k" . 'company-select-previous)
