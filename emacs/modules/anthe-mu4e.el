@@ -241,6 +241,20 @@ Sidlerstrasse 5, CH-3012 Bern
                         (if (anthe/mu4e--gmail-inbox-p msg)
                             (mu4e--server-remove docid)
                           (mu4e--server-move docid (mu4e--mark-check-target target) "-N")))))
+  ;; = in a trash folder moves the message back to its account's inbox:
+  ;; mu4e's untrash only takes the trashed flag off, which d no longer sets
+  ;; (above), so the message stayed in the trash
+  (setf (alist-get 'untrash mu4e-marks)
+        (list :char '("=" . "▲")
+              :prompt "=untrash"
+              :dyn-target (lambda (_target msg)
+                            (when (eq (anthe/mu4e--folder-kind (mu4e-message-field msg :maildir)) 'trash)
+                              (format "/%s/INBOX" (anthe/mu4e--account msg))))
+              :show-target (lambda (target) (if target (format "untrash to %s" target) "untrash"))
+              :action (lambda (docid _msg target)
+                        (if target
+                            (mu4e--server-move docid (mu4e--mark-check-target target) "-T")
+                          (mu4e--server-move docid nil "-T")))))
   ;; On a folded thread, d, r and D mark its messages, not only the one
   ;; shown (M marks any thread, folded or not, with a mark asked)
   (dolist (pair '((mu4e-headers-mark-for-trash . trash)
@@ -1231,6 +1245,28 @@ In an unfolded thread, its next or previous message."
     (when-let* ((next (anthe/mu4e--thread-position nil)))
       (anthe/mu4e--goto-message next))))
 
+;;; A message list out of date
+
+;; mbsync renames a message once it has synced its move (a U= in the file
+;; name): mu indexes it again under another id, and the list, not shown
+;; again while a message is open or marks are set, still has the old one.
+;; Marking it then gave "Error 107: cannot find message": the list is
+;; shown again instead, the message at the same place to mark again
+(defun anthe/mu4e--stale-list-a (fn errcode errmsg)
+  "Call FN with ERRCODE and ERRMSG, but show the list again when it had a
+message mu no longer knows."
+  (if (and (eql errcode 107) (string-match-p "cannot find message" errmsg)
+           (buffer-live-p (mu4e-get-headers-buffer)))
+      (run-at-time 0 nil
+                   (lambda ()
+                     (with-current-buffer (mu4e-get-headers-buffer)
+                       (mu4e--mark-clear)
+                       (mu4e-search-rerun))
+                     (message "The message list was out of date (a sync moved the message): shown again, do it once more")))
+    (funcall fn errcode errmsg)))
+
+(advice-add 'mu4e--error-handler :around #'anthe/mu4e--stale-list-a)
+
 ;;; Replies: nothing quoted, the message beside them
 
 ;; A reply quotes nothing: the message stays shown on its left, and the
@@ -1280,6 +1316,17 @@ it, at its cursor, and go there to answer it."
   (setq message-cite-function #'mu4e-message-cite-nothing
         message-citation-line-function #'message-insert-formatted-citation-line
         message-citation-line-format "On %a %d %b %Y at %R, %N wrote:"))
+
+;; A reply's In-Reply-To: the id alone, without message.el's comment after it
+;; ("(Lison's message of ...)"), valid but read as ids by Infomaniak's mobile
+;; app, which stacked every reply in one conversation
+(defun anthe/mu4e--in-reply-to-id-a (value)
+  "VALUE, an In-Reply-To, cut after its message id."
+  (if (and value (string-match "\\`[ \t\n]*\\(<[^>]*>\\)" value))
+      (match-string 1 value)
+    value))
+
+(advice-add 'message-make-in-reply-to :filter-return #'anthe/mu4e--in-reply-to-id-a)
 
 ;; R or W on a message shown: the reply on its right, the message kept on
 ;; the left; sent or killed, mu4e puts the windows back.  A new message, or
