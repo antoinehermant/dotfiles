@@ -1,0 +1,13 @@
+# CamillaDSP: the EQ between raspotify (through the ALSA loopback) and the
+# Scarlett.  Started and stopped with the card (`sound on|off`), not at boot
+[Unit]
+Description=CamillaDSP (raspotify's EQ, to the Scarlett)
+After=sound.target
+
+[Service]
+User=anthe
+Group=audio
+ExecStart=/home/anthe/software/camilladsp/camilladsp -s /home/anthe/camilladsp/statefile.yml -w -a 127.0.0.1 -p 1234
+Nice=-10
+Restart=on-failure
+RestartSec=3

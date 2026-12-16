@@ -1,0 +1,13 @@
+# CamillaDSP's web page, the EQ's sliders: http://pi:5005
+[Unit]
+Description=CamillaDSP GUI
+After=network.target
+
+[Service]
+User=anthe
+ExecStart=/home/anthe/software/camilladsp/camillagui_backend/camillagui_backend
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

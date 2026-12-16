@@ -1,0 +1,46 @@
+#!/bin/sh
+# The Scarlett 2i2 on the pi, for raspotify, switched from software: left
+# plugged in, it stays off (unconfigured: no driver, no sound card) until
+# `sound on`, and raspotify runs only while it's on, through CamillaDSP's
+# EQ (raspotify plays into the ALSA loopback, CamillaDSP takes it from there
+# to the Scarlett; its sliders on http://pi:5005).  Plugging it in or out
+# resets the Arduino next to it (the 5 V dips), hence not unplugged.
+# The pi 5 can't cut one port's power (one switch for all four, the disk's
+# too): off, the card still gets 5 V, and draws little.
+# Installed as /usr/local/bin/sound, run with sudo (sudoers.d/sound), with
+# 90-scarlett-off.rules keeping it off when it appears.
+#   sound on | off | status
+set -e
+device=
+for d in /sys/bus/usb/devices/*; do
+    if [ "$(cat "$d/idVendor" 2>/dev/null)" = 1235 ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = 8202 ]; then
+        device=$d
+    fi
+done
+[ -n "$device" ] || { echo "The Scarlett isn't plugged in." >&2; exit 1; }
+
+case ${1:-status} in
+    on)
+        echo 1 > "$device/authorized"
+        # Its sound card, then raspotify on it
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            grep -q Scarlett /proc/asound/cards && break
+            sleep 0.5
+        done
+        systemctl start camilladsp raspotify
+        echo "Sound on: the Scarlett, the EQ and raspotify started"
+        ;;
+    off)
+        systemctl stop raspotify camilladsp
+        echo 0 > "$device/authorized"
+        echo "Sound off: raspotify and the EQ stopped, the Scarlett off"
+        ;;
+    status)
+        if [ "$(cat "$device/authorized")" = 1 ]; then state=on; else state=off; fi
+        echo "Scarlett: $state; EQ: $(systemctl is-active camilladsp || true); raspotify: $(systemctl is-active raspotify || true)"
+        ;;
+    *)
+        echo "usage: sound on|off|status" >&2
+        exit 2
+        ;;
+esac

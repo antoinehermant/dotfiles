@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectrum</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #011627; color: #d6deeb;
+               font: 14px Inter, system-ui, sans-serif; }
+  header { display: flex; gap: 1.5em; align-items: baseline; padding: 10px 16px; }
+  header h1 { font-size: 16px; margin: 0; color: #82aaff; }
+  .key span { display: inline-block; width: 14px; height: 3px; vertical-align: middle;
+              margin-right: 5px; }
+  #title { color: #5f7e97; margin-left: auto; }
+  a { color: #7fdbca; }
+  canvas { display: block; width: 100%; height: calc(100% - 44px); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Spectrum</h1>
+  <span class="key"><span style="background:#1d3b53;height:10px"></span>before the EQ</span>
+  <span class="key"><span style="background:#ecc48d"></span>after the EQ</span>
+  <span class="key"><span style="background:#c792ea"></span>the EQ (right scale)</span>
+  <span id="title"></span>
+  <a href="" id="gui">EQ settings</a>
+</header>
+<canvas id="plot"></canvas>
+<script>
+// The spectrum of what raspotify plays, 21 times a second (spectrum.py),
+// with CamillaDSP's EQ curve, read again every 2 s
+const canvas = document.getElementById("plot");
+const ctx = canvas.getContext("2d");
+document.getElementById("gui").href = `http://${location.hostname}:5005`;
+const MIN_DB = -100, MAX_DB = 0, EQ_RANGE = 15, F_MIN = 20, F_MAX = 20000;
+let bands = [], levels = null, shown = null, peaks = null, eq = null;
+
+const x = f => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * canvas.width;
+const y = db => (MAX_DB - Math.max(MIN_DB, Math.min(MAX_DB, db))) / (MAX_DB - MIN_DB) * canvas.height;
+const yEq = db => canvas.height / 2 - (db / EQ_RANGE) * canvas.height / 2;
+
+function resize() {
+  canvas.width = canvas.clientWidth * devicePixelRatio;
+  canvas.height = canvas.clientHeight * devicePixelRatio;
+}
+
+function grid() {
+  const px = devicePixelRatio;
+  ctx.font = `${11 * px}px Inter, sans-serif`;
+  ctx.lineWidth = px;
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    ctx.strokeStyle = "#0b2942";
+    ctx.beginPath(); ctx.moveTo(x(f), 0); ctx.lineTo(x(f), canvas.height); ctx.stroke();
+    ctx.fillStyle = "#5f7e97";
+    ctx.fillText(f >= 1000 ? `${f / 1000}k` : f, x(f) + 3 * px, canvas.height - 4 * px);
+  }
+  for (let db = MIN_DB; db <= MAX_DB; db += 10) {
+    ctx.strokeStyle = "#0b2942";
+    ctx.beginPath(); ctx.moveTo(0, y(db)); ctx.lineTo(canvas.width, y(db)); ctx.stroke();
+    ctx.fillStyle = "#5f7e97";
+    ctx.fillText(`${db} dB`, 4 * px, y(db) - 3 * px);
+  }
+  for (const db of [-12, -6, 0, 6, 12]) {
+    ctx.fillStyle = "#c792ea88";
+    ctx.fillText(`${db > 0 ? "+" : ""}${db}`, canvas.width - 26 * px, yEq(db) - 3 * px);
+  }
+}
+
+function line(values, toY, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width * devicePixelRatio;
+  ctx.beginPath();
+  values.forEach((v, i) => i ? ctx.lineTo(x(bands[i]), toY(v)) : ctx.moveTo(x(bands[i]), toY(v)));
+  ctx.stroke();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  grid();
+  if (levels && bands.length) {
+    // Rising at once, falling slowly; the peaks held, then falling
+    shown = shown ? levels.map((l, i) => Math.max(l, shown[i] - 1.2)) : levels.slice();
+    peaks = peaks ? shown.map((l, i) => Math.max(l, peaks[i] - 0.25)) : shown.slice();
+    ctx.fillStyle = "#1d3b53";
+    ctx.beginPath();
+    ctx.moveTo(x(bands[0]), canvas.height);
+    shown.forEach((v, i) => ctx.lineTo(x(bands[i]), y(v)));
+    ctx.lineTo(x(bands[bands.length - 1]), canvas.height);
+    ctx.fill();
+    line(peaks, y, "#5f7e97", 1);
+    if (eq) line(shown.map((v, i) => v + eq[i]), y, "#ecc48d", 1.5);
+  }
+  if (eq) {
+    ctx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
+    ctx.strokeStyle = "#c792ea55";
+    ctx.beginPath(); ctx.moveTo(0, yEq(0)); ctx.lineTo(canvas.width, yEq(0)); ctx.stroke();
+    ctx.setLineDash([]);
+    line(eq, yEq, "#c792ea", 2);
+  }
+  requestAnimationFrame(draw);
+}
+
+async function readEq() {
+  try {
+    const answer = await (await fetch("/eq")).json();
+    if (answer.curve) {
+      eq = answer.curve;
+      document.getElementById("title").textContent =
+        answer.filters.length ? `EQ: ${answer.filters.join(", ")}` : "EQ bypassed";
+    }
+  } catch (e) { /* CamillaDSP stopped: the last curve kept */ }
+}
+
+(async () => {
+  resize();
+  addEventListener("resize", resize);
+  bands = await (await fetch("/bands")).json();
+  new EventSource("/events").onmessage = e => { levels = JSON.parse(e.data); };
+  readEq();
+  setInterval(readEq, 2000);
+  draw();
+})();
+</script>
+</body>
+</html>

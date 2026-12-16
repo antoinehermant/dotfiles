@@ -1,0 +1,13 @@
+# The spectrum of what raspotify plays, with the EQ: http://pi:5006
+[Unit]
+Description=Spectrum analyser (raspotify, CamillaDSP's EQ)
+After=network.target camillagui.service
+
+[Service]
+User=anthe
+ExecStart=/home/anthe/software/spectrum/venv/bin/python /home/anthe/software/spectrum/spectrum.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

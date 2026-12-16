@@ -1,0 +1,3 @@
+# The Scarlett 2i2 stays off when it appears (plugged in, the pi started):
+# `sound on` turns it on (pi/sound/sound)
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="1235", ATTR{idProduct}=="8202", ATTR{authorized}="0"
