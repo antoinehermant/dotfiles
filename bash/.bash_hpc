@@ -34,11 +34,12 @@ et() { _ehpc_client -t "$@"; }
 eg() { _ehpc_client -c -n "$@"; }
 
 # Neovim, 0.11 (the system's is 0.8), in any shell from the login node's
-# local disk (bin/nvim-plugins): unpacked first if it isn't yet
+# local disk (bin/nvim-plugins): unpacked first if it isn't yet, or again
+# if /tmp's cleaning took some of its files
 export NVIM_LOCAL=/tmp/$USER/nvim
 unalias v nvim 2>/dev/null
 nvim() {
-    [ -d "$NVIM_LOCAL/lazy" ] || ~/.dotfiles/bin/nvim-plugins unpack
+    ~/.dotfiles/bin/nvim-plugins unpack
     ~/software/nvim-linux-x86_64/bin/nvim "$@"
 }
 v() { nvim "$@"; }
