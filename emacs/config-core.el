@@ -156,6 +156,82 @@
 
 (setq large-file-warning-threshold 100000000)
 
+;; Not asked for a file Emacs doesn't read, which openwith gives to its
+;; program (a NetCDF of 600 MB to ncview)
+(define-advice abort-if-file-too-large (:around (fn size op-type filename &rest args) anthe-openwith)
+  "FN on SIZE, OP-TYPE, FILENAME and ARGS, but not for a file openwith opens."
+  (unless (and filename (bound-and-true-p openwith-mode)
+               (seq-some (lambda (association) (string-match-p (car association) filename))
+                         (bound-and-true-p openwith-associations)))
+    (apply fn size op-type filename args)))
+
+;; SPC f f in a shell script: a path made of the script's variables
+;; ($W/sutter/..., $RUNDIR/out/$ID.nc) found from their assignments above
+;; it (W=..., RUNDIR=${RUNDIR:-.}), else the environment.  One still
+;; unknown (set by read, by $(...)) is left for the prompt to fill.
+(defun anthe/sh--assignments ()
+  "The variables the buffer sets: (NAME VALUE POSITION), in order."
+  (let (found)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward
+              (concat "\\(?:^\\|[;&|[:space:]]\\)\\(?:export[ \t]+\\|local[ \t]+\\|readonly[ \t]+\\)?"
+                      "\\([A-Za-z_][A-Za-z0-9_]*\\)="
+                      "\\(\"[^\"\n]*\"\\|'[^'\n]*'\\|[^ \t\n;&|]*\\)")
+              nil t)
+        (let ((value (match-string-no-properties 2)))
+          (unless (string-prefix-p "$(" value)
+            (push (list (match-string-no-properties 1)
+                        (if (string-match "\\`\\([\"']\\)\\(.*\\)\\1\\'" value)
+                            (match-string 2 value)
+                          value)
+                        (match-beginning 1))
+                  found)))))
+    (nreverse found)))
+
+(defun anthe/sh--expand (text before assignments &optional depth)
+  "TEXT with the variables set before position BEFORE (ASSIGNMENTS) or
+in the environment substituted; the unknown ones kept."
+  (let ((depth (or depth 0)))
+    (replace-regexp-in-string
+     "\\$\\(?:{\\([A-Za-z_][A-Za-z0-9_]*\\)\\(?::?-\\([^}]*\\)\\)?}\\|\\([A-Za-z_][A-Za-z0-9_]*\\)\\)"
+     (lambda (match)
+       (let* ((name (or (match-string 1 match) (match-string 3 match)))
+              (default (match-string 2 match))
+              (set (car (last (seq-filter (lambda (a) (and (equal (car a) name) (< (nth 2 a) before)))
+                                          assignments))))
+              (value (cond ((>= depth 10) nil)
+                           (set (anthe/sh--expand (nth 1 set) (nth 2 set) assignments (1+ depth)))
+                           ((getenv name)))))
+         (cond ((and value (not (string-empty-p value))) value)
+               (default (anthe/sh--expand default before assignments (1+ depth)))
+               (t match))))
+     text t t)))
+
+(defun anthe/sh-file-at-point ()
+  "The path at point, its variables expanded, or nil if it has none."
+  (when (derived-mode-p 'sh-mode 'bash-ts-mode)
+    (save-excursion
+      (let* ((chars "^ \t\n\"'=;<>|&()`")
+             (start (progn (skip-chars-backward chars) (point)))
+             (token (buffer-substring-no-properties start (progn (skip-chars-forward chars) (point))))
+             (assignments (anthe/sh--assignments)))
+        ;; On a variable's name where it is set: its value
+        (when (and (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*\\'" token) (eq (char-after) ?=))
+          (setq token (concat "$" token)))
+        (when (string-match-p "\\$" token)
+          (anthe/sh--expand token (point) assignments))))))
+
+(define-advice find-file-at-point (:around (fn &optional filename) anthe-sh)
+  "In a shell script, the path at point with its variables expanded, in
+ffap's prompt as any path: selected in its directory, RET opens it (an
+unknown $ID... left to finish)."
+  (let ((path (and (not filename) (anthe/sh-file-at-point))))
+    (if (null path)
+        (funcall fn filename)
+      (require 'ffap)
+      (funcall fn (ffap-read-file-or-url "Find file or URL: " path)))))
+
 ;; Keybindings
 (map! :leader
       :desc "Find file at point" "f f" #'find-file-at-point
