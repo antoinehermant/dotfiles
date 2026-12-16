@@ -62,6 +62,11 @@
 
 (setq dired-kill-when-opening-new-dired-buffer t)
 
+;; Dirvish draws its own line, in `dirvish-hl-line'.  On Emacs 31, Doom has
+;; hl-line highlight the selected window only, which redisplay draws in the
+;; plain `hl-line' face over any other overlay: it hid dirvish's.
+(setq global-hl-line-modes (remq 'dired-mode global-hl-line-modes))
+
 ;; (load "~/.config/emacs/.local/dired-x.el")
 
 (dired-async-mode)
